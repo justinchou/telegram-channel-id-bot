@@ -1,166 +1,107 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import winston from "winston";
-import { createChildLogger, LogLevel } from "../../src/utils/logger";
+import logger, { createChildLogger, flushLogs, LogLevel } from "../../src/utils/logger";
 
-// Mock winston to avoid actual file operations during tests
-jest.mock("winston", () => {
-  const mockLogger = {
-    error: jest.fn(),
-    warn: jest.fn(),
-    info: jest.fn(),
-    http: jest.fn(),
-    debug: jest.fn(),
-    child: jest.fn(),
-    exceptions: {
-      handle: jest.fn(),
-    },
-    rejections: {
-      handle: jest.fn(),
-    },
-  };
+describe("Winston logging", () => {
+  let stdout: jest.SpyInstance;
+  let stderr: jest.SpyInstance;
+  let directory: string;
 
-  return {
-    createLogger: jest.fn(() => mockLogger),
-    format: {
-      combine: jest.fn(),
-      timestamp: jest.fn(),
-      colorize: jest.fn(),
-      printf: jest.fn(),
-      errors: jest.fn(),
-      json: jest.fn(),
-    },
-    transports: {
-      Console: jest.fn(),
-      File: jest.fn(),
-    },
-    addColors: jest.fn(),
-  };
-});
-
-describe("Logger", () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.replaceProperty(process, "env", { NODE_ENV: "test" });
+    directory = mkdtempSync(join(tmpdir(), "telegram-bot-log-"));
+    jest.spyOn(process, "cwd").mockReturnValue(directory);
+    stdout = jest.spyOn(console, "log").mockImplementation(() => {});
+    stderr = jest.spyOn(console, "error").mockImplementation(() => {});
   });
 
-  describe("logger instance", () => {
-    it("should create winston logger with correct configuration", () => {
-      expect(winston.createLogger).toHaveBeenCalledWith({
-        level: "info", // Default when LOG_LEVEL is not set
-        levels: {
-          error: 0,
-          warn: 1,
-          info: 2,
-          http: 3,
-          debug: 4,
-        },
-        transports: expect.any(Array),
-        exitOnError: false,
-      });
-    });
+  afterEach(async () => {
+    await flushLogs();
+    jest.restoreAllMocks();
+    rmSync(directory, { recursive: true, force: true });
+  });
 
-    it("should use LOG_LEVEL environment variable when set", () => {
-      const originalLogLevel = process.env.LOG_LEVEL;
-      process.env.LOG_LEVEL = "debug";
-
-      // Re-import to get new logger with updated env var
-      jest.resetModules();
-      require("../../src/utils/logger");
-
-      expect(winston.createLogger).toHaveBeenCalledWith(
-        expect.objectContaining({
-          level: "debug",
-        })
-      );
-
-      process.env.LOG_LEVEL = originalLogLevel;
-    });
-
-    it("should configure exception and rejection handlers", () => {
-      const mockLogger = (winston.createLogger as jest.Mock).mock.results[0].value;
-
-      expect(mockLogger.exceptions.handle).toHaveBeenCalledWith(
-        expect.any(Object) // File transport for exceptions
-      );
-
-      expect(mockLogger.rejections.handle).toHaveBeenCalledWith(
-        expect.any(Object) // File transport for rejections
-      );
+  it("emits only errors during tests", () => {
+    process.env.LOG_LEVEL = LogLevel.DEBUG;
+    logger.debug("debug");
+    logger.info("info");
+    logger.warn("warning");
+    logger.error("failure");
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(stderr.mock.calls[0][0])).toMatchObject({
+      level: "error",
+      message: "failure",
+      timestamp: expect.any(String),
     });
   });
 
-  describe("createChildLogger", () => {
-    it("should create child logger with context", () => {
-      const mockLogger = (winston.createLogger as jest.Mock).mock.results[0].value;
-      const mockChildLogger = { info: jest.fn() };
-      mockLogger.child.mockReturnValue(mockChildLogger);
+  it("reads environment on first use and colorizes development output", () => {
+    process.env.NODE_ENV = "development";
+    process.env.LOG_LEVEL = LogLevel.DEBUG;
+    logger.debug("debug");
+    logger.http("http");
+    expect(stdout).toHaveBeenCalledTimes(2);
+    expect(stdout.mock.calls[0][0]).toContain("\x1b[");
+    expect(stdout.mock.calls[0][0]).toContain("debug");
+    expect(stdout.mock.calls[1][0]).toContain("http");
+  });
 
-      const context = { userId: 123, chatId: 456 };
-      const childLogger = createChildLogger(context);
+  it("filters below info for invalid log levels and preserves child context", () => {
+    process.env.NODE_ENV = "development";
+    process.env.LOG_LEVEL = "invalid";
+    const child = createChildLogger({ chatId: -1122 });
+    child.debug("filtered");
+    child.info("executed", { command: "help" });
+    expect(stdout).toHaveBeenCalledTimes(1);
+    expect(stdout.mock.calls[0][0]).toContain('"chatId":-1122');
+    expect(stdout.mock.calls[0][0]).toContain('"command":"help"');
+  });
 
-      expect(mockLogger.child).toHaveBeenCalledWith(context);
-      expect(childLogger).toBe(mockChildLogger);
+  it("redacts credentials in strings, nested metadata and encoded API request URLs", () => {
+    process.env.TELEGRAM_BOT_TOKEN = "configured-token";
+    process.env.WEBHOOK_SECRET = "secret-for-webhook";
+    const token = "123456789:" + "a".repeat(35);
+    const child = createChildLogger({ botToken: "short-prefix" });
+    child.error("request failed: configured-token secret-for-webhook", {
+      metadata: { tokenPrefix: "sensitive", secret_token: "secret-value", webhookSecret: "webhook-value" },
+      error: "https://api.telegram.org/bot" + token + "/getMe",
+      stack: "at /bot" + encodeURIComponent(token) + "/getUpdates",
+    });
+    const entry = JSON.parse(stderr.mock.calls[0][0]);
+    expect(entry).toMatchObject({
+      message: "request failed: [REDACTED] [REDACTED]",
+      metadata: { tokenPrefix: "[REDACTED]", secret_token: "[REDACTED]", webhookSecret: "[REDACTED]" },
+      botToken: "[REDACTED]",
+      error: "https://api.telegram.org/bot[REDACTED]/getMe",
+      stack: "at /bot[REDACTED]/getUpdates",
     });
   });
 
-  describe("LogLevel enum", () => {
-    it("should export correct log levels", () => {
-      expect(LogLevel.ERROR).toBe("error");
-      expect(LogLevel.WARN).toBe("warn");
-      expect(LogLevel.INFO).toBe("info");
-      expect(LogLevel.HTTP).toBe("http");
-      expect(LogLevel.DEBUG).toBe("debug");
-    });
-  });
+  it("writes separate production files with bounded rotation and flushes on shutdown", async () => {
+    process.env.NODE_ENV = "production";
+    const logDir = join(directory, "logs");
+    mkdirSync(logDir);
+    writeFileSync(join(logDir, "app.log"), "previous run");
+    truncateSync(join(logDir, "app.log"), 5 * 1024 * 1024);
+    const child = createChildLogger({ chatId: 123 });
+    const files = child.transports.filter((transport) => transport instanceof winston.transports.File);
+    expect(files).toHaveLength(2);
+    for (const file of files) expect(file).toMatchObject({ maxsize: 5 * 1024 * 1024, maxFiles: 5 });
+    logger.info("started");
+    child.error("failed", { token: "private-value" });
+    await flushLogs();
 
-  describe("winston configuration", () => {
-    it("should add colors to winston", () => {
-      expect(winston.addColors).toHaveBeenCalledWith({
-        error: "red",
-        warn: "yellow",
-        info: "green",
-        http: "magenta",
-        debug: "white",
-      });
-    });
-
-    it("should create console and file transports", () => {
-      expect(winston.transports.Console).toHaveBeenCalled();
-      expect(winston.transports.File).toHaveBeenCalledTimes(2); // error.log and combined.log
-    });
-
-    it("should configure file transports correctly", () => {
-      const fileTransportCalls = (winston.transports.File as jest.Mock).mock.calls;
-
-      // Error log transport
-      expect(fileTransportCalls[0][0]).toEqual({
-        filename: "logs/error.log",
-        level: "error",
-        format: expect.anything(),
-      });
-
-      // Combined log transport
-      expect(fileTransportCalls[1][0]).toEqual({
-        filename: "logs/combined.log",
-        format: expect.anything(),
-      });
-    });
-  });
-
-  describe("format configuration", () => {
-    it("should configure console format with timestamp and colors", () => {
-      expect(winston.format.combine).toHaveBeenCalled();
-      expect(winston.format.timestamp).toHaveBeenCalledWith({
-        format: "YYYY-MM-DD HH:mm:ss:ms",
-      });
-      expect(winston.format.colorize).toHaveBeenCalledWith({ all: true });
-      expect(winston.format.printf).toHaveBeenCalled();
-    });
-
-    it("should configure file format with timestamp and JSON", () => {
-      expect(winston.format.timestamp).toHaveBeenCalledWith({
-        format: "YYYY-MM-DD HH:mm:ss:ms",
-      });
-      expect(winston.format.errors).toHaveBeenCalledWith({ stack: true });
-      expect(winston.format.json).toHaveBeenCalled();
-    });
+    expect(statSync(join(logDir, "app1.log")).size).toBe(5 * 1024 * 1024);
+    const readEntries = (file: string) =>
+      readFileSync(join(logDir, file), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const app = readEntries("app.log");
+    const errors = readEntries("error.log");
+    expect(app.map((entry) => entry.message)).toEqual(["started", "failed"]);
+    expect(errors).toEqual([app[1]]);
+    expect(errors[0]).toMatchObject({ level: "error", token: "[REDACTED]", chatId: 123 });
+    expect(stderr.mock.calls[0][0]).not.toContain("private-value");
   });
 });

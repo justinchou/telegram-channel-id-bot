@@ -1,7 +1,5 @@
-// import { Context } from "telegraf";
-import { TelegrafContext as Context } from "../types";
+import { ErrorContext, TelegrafContext as Context } from "../types";
 import logger from "./logger";
-import { ErrorContext } from "../types";
 
 /**
  * Centralized error handling class for the Telegram bot
@@ -47,7 +45,7 @@ export class ErrorHandler {
    */
   private async sendErrorMessage(ctx: Context, error: Error): Promise<void> {
     try {
-      let userMessage = this.getUserFriendlyMessage(error);
+      const userMessage = this.getUserFriendlyMessage(error);
 
       await ctx.reply(userMessage, {
         parse_mode: "Markdown",
@@ -68,37 +66,25 @@ export class ErrorHandler {
    * @returns User-friendly error message
    */
   private getUserFriendlyMessage(error: Error): string {
-    // Handle specific error types
-    if (error.name === "TelegramError") {
-      return this.handleTelegramError(error);
-    }
-
-    if (error.message.includes("network") || error.message.includes("timeout")) {
+    const message = error.message.toLowerCase();
+    if (/network|timeout|econn|etimedout|enotfound|eai_again/.test(message)) {
       return "🔌 网络连接出现问题，请稍后再试。";
     }
 
-    if (error.message.includes("permission") || error.message.includes("forbidden")) {
+    if (message.includes("bot was blocked")) {
+      return "🚫 Bot 已被阻止。请解除阻止后重试。";
+    }
+
+    if (/permission|forbidden|not enough rights|^403\b/.test(message)) {
       return "❌ Bot 没有足够的权限执行此操作。请检查 Bot 的权限设置。";
     }
 
-    if (error.message.includes("rate limit")) {
+    if (/rate limit|too many requests|^429\b/.test(message)) {
       return "⏰ 请求过于频繁，请稍后再试。";
     }
 
-    // Generic error message
-    return "❌ 抱歉，处理您的请求时出现了问题。请稍后再试或联系管理员。";
-  }
-
-  /**
-   * Handle Telegram-specific errors
-   * @param error - Telegram error
-   * @returns User-friendly message
-   */
-  private handleTelegramError(error: Error): string {
-    const message = error.message.toLowerCase();
-
-    if (message.includes("bot was blocked")) {
-      return "🚫 Bot 已被阻止。请解除阻止后重试。";
+    if (/unauthorized|^401\b/.test(message)) {
+      return "🔧 Bot 认证失败，请联系管理员。";
     }
 
     if (message.includes("chat not found")) {
@@ -113,7 +99,11 @@ export class ErrorHandler {
       return "❌ 请求格式不正确，请检查命令格式。";
     }
 
-    return "❌ Telegram API 出现问题，请稍后再试。";
+    if (error.name === "TelegramError" || /^5\d{2}\b/.test(message)) {
+      return "❌ Telegram API 出现问题，请稍后再试。";
+    }
+
+    return "❌ 抱歉，处理您的请求时出现了问题。请稍后再试或联系管理员。";
   }
 
   /**
@@ -129,8 +119,7 @@ export class ErrorHandler {
       timestamp: new Date().toISOString(),
     });
 
-    // In production, you might want to send alerts or restart the bot
-    if ((globalThis as any).process?.env?.NODE_ENV === "production") {
+    if (process.env.NODE_ENV === "production") {
       this.logger.error("Bot may need to be restarted due to critical error");
     }
   }
@@ -148,7 +137,7 @@ export class ErrorHandler {
       userId: ctx.from?.id,
       metadata: {
         chatType: ctx.chat?.type,
-        messageId: ctx.message?.message_id,
+        messageId: (ctx.message ?? ctx.channelPost)?.message_id,
         timestamp: new Date().toISOString(),
       },
     };

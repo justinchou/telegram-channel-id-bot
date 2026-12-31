@@ -1,5 +1,5 @@
 import { ErrorHandler } from "../../src/utils/error-handler";
-import { Context } from "telegraf";
+import { TelegrafContext as Context } from "../../src/types";
 import logger from "../../src/utils/logger";
 
 // Mock logger
@@ -101,6 +101,23 @@ describe("ErrorHandler", () => {
       await errorHandler.handleError(mockContext as Context, error);
 
       expect(mockReply).toHaveBeenCalledWith("🚫 Bot 已被阻止。请解除阻止后重试。", { parse_mode: "Markdown" });
+    });
+
+    it.each([
+      ["401: Unauthorized", "认证失败"],
+      ["403: Forbidden", "权限"],
+      ["400: Bad Request: not enough rights to send text messages", "权限"],
+      ["400: Bad Request: chat not found", "找不到"],
+      ["400: Bad Request: message is too long", "消息太长"],
+      ["400: Bad Request", "请求格式"],
+      ["429: Too Many Requests", "请求过于频繁"],
+      ["503: Service Unavailable", "Telegram API"],
+    ])("sends safe feedback for %s", async (message, expected) => {
+      const error = new Error(message + " private-context");
+      error.name = "TelegramError";
+      await errorHandler.handleError(mockContext as Context, error);
+      expect(mockReply.mock.calls[0][0]).toContain(expected);
+      expect(mockReply.mock.calls[0][0]).not.toContain("private-context");
     });
 
     it("should log error when reply fails", async () => {
@@ -212,6 +229,17 @@ describe("ErrorHandler", () => {
           timestamp: expect.any(String),
         },
       });
+    });
+
+    it("records a channel post's ID without its text", () => {
+      const chat = { id: -1001234567890, type: "channel" };
+      const context = errorHandler.createErrorContext({
+        chat,
+        channelPost: { chat, message_id: 42, date: 0, text: "private content" },
+        reply: mockReply,
+      });
+      expect(context.metadata).toMatchObject({ chatType: "channel", messageId: 42 });
+      expect(JSON.stringify(context)).not.toContain("private content");
     });
   });
 });

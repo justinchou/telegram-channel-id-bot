@@ -61,7 +61,9 @@ export class RetryHandler {
           throw lastError;
         }
 
-        const delay = this.calculateDelay(attempt);
+        // Telegram may specify a minimum cooldown in seconds on HTTP 429.
+        const retryAfter = (lastError as { parameters?: { retry_after?: number } }).parameters?.retry_after;
+        const delay = Math.max(this.calculateDelay(attempt), (retryAfter ?? 0) * 1000);
 
         logger.warn("Operation failed, retrying", {
           error: lastError.message,
@@ -129,11 +131,17 @@ export class RetryHandler {
    */
   private isRetryableError(error: Error): boolean {
     const message = error.message.toLowerCase();
+    const status = (error as { code?: unknown }).code;
+    if (typeof status === "number") return status === 429 || (status >= 500 && status < 600);
+    if (/^\d{3}\b/.test(message)) return /^(429|5\d{2})\b/.test(message);
     const retryablePatterns = [
       "network",
       "timeout",
       "connection",
       "econnreset",
+      "econnaborted",
+      "etimedout",
+      "eai_again",
       "enotfound",
       "econnrefused",
       "rate limit",
@@ -144,7 +152,7 @@ export class RetryHandler {
       "gateway timeout",
     ];
 
-    return retryablePatterns.some((pattern) => message.includes(pattern));
+    return retryablePatterns.some((pattern) => message.includes(pattern) || String(status).toLowerCase() === pattern);
   }
 
   /**
@@ -166,7 +174,7 @@ export class RetryHandler {
    * @param ms - Milliseconds to sleep
    */
   private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => (globalThis as any).setTimeout(resolve, ms));
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /**

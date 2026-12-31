@@ -50,7 +50,7 @@ describe("RetryHandler", () => {
       const promise = retryHandler.retryWithBackoff(mockFunc, "test-context");
 
       // Fast-forward through delays
-      jest.runAllTimers();
+      await jest.runAllTimersAsync();
 
       const result = await promise;
 
@@ -82,9 +82,9 @@ describe("RetryHandler", () => {
       const promise = retryHandler.retryWithBackoff(mockFunc, "test-context");
 
       // Fast-forward through all delays
-      jest.runAllTimers();
-
-      await expect(promise).rejects.toThrow("Network error");
+      const rejection = expect(promise).rejects.toThrow("Network error");
+      await jest.runAllTimersAsync();
+      await rejection;
 
       expect(mockFunc).toHaveBeenCalledTimes(4); // 1 initial + 3 retries
       expect(logger.error).toHaveBeenCalledWith("All retry attempts exhausted", {
@@ -98,8 +98,6 @@ describe("RetryHandler", () => {
       const mockFunc = jest.fn().mockRejectedValue("String error");
 
       const promise = retryHandler.retryWithBackoff(mockFunc);
-      jest.runAllTimers();
-
       await expect(promise).rejects.toThrow("String error");
     });
   });
@@ -151,6 +149,10 @@ describe("RetryHandler", () => {
       { error: "Network timeout", expected: true },
       { error: "Connection reset", expected: true },
       { error: "ECONNRESET", expected: true },
+      { error: "connect ETIMEDOUT", expected: true },
+      { error: "getaddrinfo EAI_AGAIN", expected: true },
+      { error: "503: unavailable", expected: true },
+      { error: "401: Unauthorized", expected: false },
       { error: "Rate limit exceeded", expected: true },
       { error: "Service unavailable", expected: true },
       { error: "Invalid input", expected: false },
@@ -160,8 +162,6 @@ describe("RetryHandler", () => {
 
     testCases.forEach(({ error, expected }) => {
       it(`should return ${expected} for "${error}"`, () => {
-        const mockFunc = jest.fn().mockRejectedValue(new Error(error));
-
         // Access private method through any cast for testing
         const isRetryable = (retryHandler as any).isRetryableError(new Error(error));
 
