@@ -1,52 +1,41 @@
-version: "3.8"
-
 services:
   telegram-bot:
     build:
       context: .
-      dockerfile: Dockerfile
       target: production
-    container_name: telegram-channel-id-bot
     restart: unless-stopped
-    environment:
-      - NODE_ENV=production
     env_file:
-      - .env.production
+      - path: .env
+        required: false
+      - path: .env.production
+        required: false
+    environment:
+      NODE_ENV: production
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${BOT_HOST_PORT:-8788}:${PORT:-3000}"
     volumes:
-      - ./logs:/app/logs
-    networks:
-      - bot-network
+      - bot-logs:/app/logs
+
+  telegram-bot-dev:
+    profiles: [dev]
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.development
+        required: false
+    environment:
+      NODE_ENV: development
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+    ports:
+      - "127.0.0.1:${BOT_DEV_HOST_PORT:-8789}:${PORT:-3000}"
     healthcheck:
-      test: ["CMD", "node", "-e", "console.log('Health check passed')"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
+      test: ["CMD", "npm", "run", "--silent", "health"]
+      timeout: 5s
 
-  # # Development service
-  # telegram-bot-dev:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile.dev
-  #   container_name: telegram-channel-id-bot-dev
-  #   restart: unless-stopped
-  #   environment:
-  #     - NODE_ENV=development
-  #   env_file:
-  #     - .env.development
-  #   ports:
-  #     - "3000:3000"
-  #   volumes:
-  #     - .:/app
-  #     - /app/node_modules
-  #     - ./logs:/app/logs
-  #   networks:
-  #     - bot-network
-  #   profiles:
-  #     - dev
-
-networks:
-  bot-network:
-    driver: bridge
+volumes:
+  bot-logs:

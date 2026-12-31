@@ -8,10 +8,10 @@ yarn-error.log*
 dist
 coverage
 
-# Environment files (will be copied explicitly)
+# Runtime configuration stays outside the image
 .env
-.env.local
-.env.*.local
+.env.*
+local-docs/
 
 # Logs
 logs

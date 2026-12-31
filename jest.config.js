@@ -9,7 +9,6 @@ module.exports = {
   collectCoverageFrom: [
     "src/**/*.ts",
     "!src/**/*.d.ts",
-    "!src/index.ts",
     "!src/**/*.interface.ts",
     "!src/**/*.type.ts",
   ],

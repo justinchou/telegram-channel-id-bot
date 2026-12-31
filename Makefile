@@ -24,52 +24,52 @@ help:
 	@echo "  health       - Run health check"
 
 setup:
-	@bash scripts/setup.sh
+	@npm run setup
 
 install:
-	@yarn install
+	@npm ci
 
 build:
-	@yarn build
+	@npm run build
 
 test:
-	@yarn test
+	@npm run test
 
 test-watch:
-	@yarn test:watch
+	@npm run test:watch
 
 test-coverage:
-	@yarn test:coverage
+	@npm run test:coverage
 
 lint:
-	@yarn lint
+	@npm run lint
 
 lint-fix:
-	@yarn lint:fix
+	@npm run lint:fix
 
 clean:
-	@yarn clean
+	@npm run clean
 
 dev:
-	@yarn dev
+	@npm run dev
 
 start:
-	@yarn start
+	@npm run start
 
 deploy-dev:
-	@bash scripts/deploy.sh development
+	@npm run deploy:dev
 
 deploy-prod:
-	@bash scripts/deploy.sh production
+	@npm run deploy:prod
 
 docker-build:
-	@docker build -t telegram-channel-id-bot .
+	@npm run docker:build
 
 docker-run:
-	@docker run -d --name telegram-channel-id-bot --env-file .env.production -p 3000:3000 telegram-channel-id-bot
+	@npm run docker:run
 
 docker-stop:
-	@docker stop telegram-channel-id-bot && docker rm telegram-channel-id-bot
+	@npm run docker:stop
 
 health:
-	@bash scripts/health-check.sh
+	@npm run health

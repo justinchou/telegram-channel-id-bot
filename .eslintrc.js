@@ -5,6 +5,8 @@ module.exports = {
     jest: true,
   },
   extends: ["eslint:recommended"],
+  parser: "@typescript-eslint/parser",
+  plugins: ["@typescript-eslint"],
   parserOptions: {
     ecmaVersion: 2020,
     sourceType: "module",
@@ -14,7 +16,8 @@ module.exports = {
     "no-var": "error",
     "no-console": "warn",
     "no-debugger": "error",
-    "no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+    "no-unused-vars": "off",
+    "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
   },
   ignorePatterns: ["dist/", "coverage/", "node_modules/"],
 };
