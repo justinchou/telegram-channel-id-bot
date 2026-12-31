@@ -1,156 +1,161 @@
-/**
- * Unit tests for main application entry point
- * Tests the main function and its components
- */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { AddressInfo } from "node:net";
+import { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import dotenv from "dotenv";
+import { loadEnvironmentConfig, startHttpServer } from "../../src/index";
+import logger from "../../src/utils/logger";
 
-import { loadEnvironmentConfig, initializeLogger, createBotInstance } from "../../src/index";
-import { BotConfig } from "../../src/types";
-
-// Mock dependencies
-jest.mock("../../src/bot/bot-handler");
 jest.mock("../../src/utils/logger");
 
-describe("Main Application Entry Point", () => {
-  let originalEnv: NodeJS.ProcessEnv;
+const token = "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
+const webhookUrl = "https://example.com/telegram/messages";
+const webhookSecret = "test-secret_012345";
 
+describe("Environment configuration", () => {
   beforeEach(() => {
-    // Save original environment
-    originalEnv = { ...process.env };
+    jest.replaceProperty(process, "env", { TELEGRAM_BOT_TOKEN: token });
+    jest.spyOn(dotenv, "config").mockReturnValue({});
   });
 
-  afterEach(() => {
-    // Restore original environment
-    process.env = originalEnv;
+  it("defaults to polling on port 3000", () => {
+    expect(loadEnvironmentConfig()).toEqual({ token, logLevel: "info", port: 3000 });
+    expect(dotenv.config).toHaveBeenCalledWith({ path: [".env.development", ".env"] });
   });
 
-  describe("loadEnvironmentConfig", () => {
-    it("should load valid configuration from environment variables", () => {
-      // Set up test environment
-      process.env.TELEGRAM_BOT_TOKEN = "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
-      process.env.LOG_LEVEL = "debug";
-      process.env.PORT = "8080";
+  it.each(["production", "test", "development"])("loads %s settings before .env", (env) => {
+    process.env.NODE_ENV = env;
+    process.env.LOG_LEVEL = "debug";
+    process.env.PORT = "8080";
+    expect(loadEnvironmentConfig()).toEqual({ token, logLevel: "debug", port: 8080 });
+    expect(dotenv.config).toHaveBeenCalledWith({ path: [`.env.${env}`, ".env"] });
+  });
+
+  it("gives process values precedence over the environment file and fills gaps from .env", () => {
+    const original = process.cwd();
+    const directory = mkdtempSync(join(tmpdir(), "telegram-bot-config-"));
+    try {
+      process.chdir(directory);
+      writeFileSync(".env", "LOG_LEVEL=info\nPORT=8001\n");
+      writeFileSync(".env.test", "TELEGRAM_BOT_TOKEN=ignored\nLOG_LEVEL=debug\n");
       process.env.NODE_ENV = "test";
-
-      const config = loadEnvironmentConfig();
-
-      expect(config).toEqual({
-        token: "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789",
-        logLevel: "debug",
-        port: 8080,
-        webhookUrl: undefined,
-      });
-    });
-
-    it("should use default values for optional environment variables", () => {
-      process.env.TELEGRAM_BOT_TOKEN = "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
-      delete process.env.LOG_LEVEL;
-      delete process.env.PORT;
-      delete process.env.WEBHOOK_URL;
-
-      const config = loadEnvironmentConfig();
-
-      expect(config.logLevel).toBe("info");
-      expect(config.port).toBe(3000);
-      expect(config.webhookUrl).toBeUndefined();
-    });
-
-    it("should throw error when TELEGRAM_BOT_TOKEN is missing", () => {
-      delete process.env.TELEGRAM_BOT_TOKEN;
-
-      expect(() => loadEnvironmentConfig()).toThrow("TELEGRAM_BOT_TOKEN environment variable is required");
-    });
-
-    it("should throw error when TELEGRAM_BOT_TOKEN has invalid format", () => {
-      process.env.TELEGRAM_BOT_TOKEN = "invalid-token-format";
-
-      expect(() => loadEnvironmentConfig()).toThrow("Invalid TELEGRAM_BOT_TOKEN format");
-    });
-
-    it("should throw error when PORT is invalid", () => {
-      process.env.TELEGRAM_BOT_TOKEN = "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
-      process.env.PORT = "invalid-port";
-
-      expect(() => loadEnvironmentConfig()).toThrow("Invalid PORT number");
-    });
-
-    it("should throw error when PORT is out of range", () => {
-      process.env.TELEGRAM_BOT_TOKEN = "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
-      process.env.PORT = "70000";
-
-      expect(() => loadEnvironmentConfig()).toThrow("Invalid PORT number");
-    });
+      jest.mocked(dotenv.config).mockRestore();
+      expect(loadEnvironmentConfig()).toEqual({ token, logLevel: "debug", port: 8001 });
+    } finally {
+      process.chdir(original);
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
-  describe("initializeLogger", () => {
-    it("should initialize logger without throwing errors", () => {
-      expect(() => initializeLogger("info")).not.toThrow();
-    });
-
-    it("should handle different log levels", () => {
-      const logLevels = ["error", "warn", "info", "debug"];
-
-      logLevels.forEach((level) => {
-        expect(() => initializeLogger(level)).not.toThrow();
-      });
-    });
+  it("falls back to the default logging level when unrecognized", () => {
+    process.env.LOG_LEVEL = "unknown";
+    expect(loadEnvironmentConfig().logLevel).toBe("info");
+    expect(logger.warn).toHaveBeenCalled();
   });
 
-  describe("createBotInstance", () => {
-    const mockConfig: BotConfig = {
-      token: "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789",
-      logLevel: "info",
-      port: 3000,
-    };
+  it("rejects missing or malformed tokens without including their values in errors", () => {
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    expect(loadEnvironmentConfig).toThrow("TELEGRAM_BOT_TOKEN environment variable is required");
+    process.env.TELEGRAM_BOT_TOKEN = "invalid-sensitive-value";
+    expect(loadEnvironmentConfig).toThrow("Invalid TELEGRAM_BOT_TOKEN format");
+    expect(loadEnvironmentConfig).not.toThrow("invalid-sensitive-value");
+  });
 
-    it("should create bot instance with valid configuration", async () => {
-      // Mock TelegramBot constructor and methods
-      const mockBot = {
-        getBotInfo: jest.fn().mockResolvedValue({
-          id: 123456789,
-          username: "test_bot",
-          first_name: "Test Bot",
-          can_join_groups: true,
-          can_read_all_group_messages: false,
-          supports_inline_queries: false,
-        }),
-      };
+  it.each(["-1", "0", "65536", "abc", "3000junk", "1.5"])("rejects invalid PORT %s", (port) => {
+    process.env.PORT = port;
+    expect(loadEnvironmentConfig).toThrow("Invalid PORT number");
+  });
 
-      const { TelegramBot } = require("../../src/bot/bot-handler");
-      TelegramBot.mockImplementation(() => mockBot);
+  it("loads the rate limit and validates its settings", () => {
+    process.env.MAX_REQUESTS_PER_MINUTE = "3";
+    expect(loadEnvironmentConfig().maxRequestsPerMinute).toBe(3);
+    process.env.MAX_REQUESTS_PER_MINUTE = "0";
+    expect(loadEnvironmentConfig).toThrow("MAX_REQUESTS_PER_MINUTE");
+    process.env.RATE_LIMIT_ENABLED = "false";
+    expect(loadEnvironmentConfig().maxRequestsPerMinute).toBe(false);
+    process.env.RATE_LIMIT_ENABLED = "off";
+    expect(loadEnvironmentConfig).toThrow("RATE_LIMIT_ENABLED");
+  });
 
-      const bot = await createBotInstance(mockConfig);
+  it("accepts WEBHOOK_URL with a secret when no mode is specified", () => {
+    process.env.WEBHOOK_URL = webhookUrl;
+    process.env.WEBHOOK_SECRET = webhookSecret;
+    expect(loadEnvironmentConfig()).toMatchObject({ webhookUrl, webhookSecret });
+  });
 
-      expect(bot).toBeDefined();
-      expect(mockBot.getBotInfo).toHaveBeenCalled();
+  it("explicit false disables webhook even when the URL and secret exist", () => {
+    process.env.ENABLE_WEBHOOK = "false";
+    process.env.WEBHOOK_URL = webhookUrl;
+    process.env.WEBHOOK_SECRET = webhookSecret;
+    expect(loadEnvironmentConfig()).toEqual({ token, logLevel: "info", port: 3000 });
+  });
+
+  it("rejects ambiguous modes or a missing URL when explicitly enabled", () => {
+    process.env.ENABLE_WEBHOOK = "yes";
+    expect(loadEnvironmentConfig).toThrow("ENABLE_WEBHOOK");
+    process.env.ENABLE_WEBHOOK = "true";
+    expect(loadEnvironmentConfig).toThrow("WEBHOOK_URL");
+  });
+
+  it.each([
+    "bad-url", "http://example.com/bot", "https://example.com/health", "https://example.com:3000/bot",
+    "https://name:password@example.com/bot", "https://example.com/bot?token=a", "https://example.com/bot#hash",
+  ])("rejects unsupported callback URL %s", (url) => {
+    process.env.WEBHOOK_URL = url;
+    expect(loadEnvironmentConfig).toThrow("WEBHOOK_URL");
+  });
+
+  it.each(["", "bad secret", "x".repeat(257)])("rejects missing or malformed webhook secrets", (secret) => {
+    process.env.WEBHOOK_URL = webhookUrl;
+    process.env.WEBHOOK_SECRET = secret;
+    expect(loadEnvironmentConfig).toThrow("WEBHOOK_SECRET");
+  });
+});
+
+describe("HTTP server", () => {
+  let server: Server;
+  const bot = { isActive: jest.fn(), webhookHandler: jest.fn() };
+  const config = { token, logLevel: "info", port: 0 };
+
+  function request(path: string, method = "GET"): Promise<Response> {
+    const { port } = server.address() as AddressInfo;
+    return fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      headers: { "X-Telegram-Bot-Api-Secret-Token": webhookSecret },
     });
+  }
 
-    it("should handle bot creation errors gracefully", async () => {
-      const { TelegramBot } = require("../../src/bot/bot-handler");
-      TelegramBot.mockImplementation(() => {
-        throw new Error("Invalid token");
-      });
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
 
-      await expect(createBotInstance(mockConfig)).rejects.toThrow("Bot initialization failed");
-    });
+  it("reports live bot activity and exposes no webhook endpoint when polling", async () => {
+    server = await startHttpServer(bot, config);
+    bot.isActive.mockReturnValue(false);
+    const inactive = await request("/health");
+    expect(inactive.status).toBe(503);
+    expect(await inactive.json()).toEqual({ status: "unavailable" });
+    bot.isActive.mockReturnValue(true);
+    const active = await request("/health");
+    expect(active.status).toBe(200);
+    expect(await active.json()).toEqual({ status: "ok" });
+    expect((await request("/health", "POST")).status).toBe(404);
+    expect((await request("/telegram/messages", "POST")).status).toBe(404);
+    expect(bot.webhookHandler).not.toHaveBeenCalled();
+  });
 
-    it("should provide specific error message for 401 errors", async () => {
-      const { TelegramBot } = require("../../src/bot/bot-handler");
-      TelegramBot.mockImplementation(() => {
-        const error = new Error("401 Unauthorized");
-        throw error;
-      });
-
-      await expect(createBotInstance(mockConfig)).rejects.toThrow("Bot authentication failed");
-    });
-
-    it("should provide specific error message for network errors", async () => {
-      const { TelegramBot } = require("../../src/bot/bot-handler");
-      TelegramBot.mockImplementation(() => {
-        const error = new Error("network timeout");
-        throw error;
-      });
-
-      await expect(createBotInstance(mockConfig)).rejects.toThrow("Network connection failed");
-    });
+  it("only dispatches POSTs to the configured path, after startup", async () => {
+    server = await startHttpServer(bot, { ...config, webhookUrl, webhookSecret });
+    bot.isActive.mockReturnValue(false);
+    expect((await request("/telegram/messages", "POST")).status).toBe(503);
+    bot.isActive.mockReturnValue(true);
+    expect((await request("/telegram/messages")).status).toBe(404);
+    expect((await request("/other", "POST")).status).toBe(404);
+    expect(bot.webhookHandler).not.toHaveBeenCalled();
+    bot.webhookHandler.mockRejectedValueOnce(new Error("handler failed"));
+    expect((await request("/telegram/messages", "POST")).status).toBe(500);
+    expect(bot.webhookHandler).toHaveBeenCalledTimes(1);
+    expect((await request("/health")).status).toBe(200);
   });
 });

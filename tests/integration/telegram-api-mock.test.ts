@@ -17,6 +17,7 @@
  */
 
 import { TelegramBot } from "../../src/bot/bot-handler";
+import { InfoCommandHandler } from "../../src/commands/info";
 import { ChatInfoService } from "../../src/services/chat-info-service";
 import { BotConfig, TelegrafContext } from "../../src/types";
 
@@ -62,12 +63,17 @@ describe("Telegram API Mocking Integration Tests", () => {
     // Get mocked Telegraf instance
     const { Telegraf } = require("telegraf");
     mockTelegraf = Telegraf.mock.results[Telegraf.mock.results.length - 1].value;
+    let resolvePolling: () => void;
+    mockTelegraf.launch.mockImplementation(
+      () => new Promise<void>((done) => {
+        resolvePolling = done;
+      })
+    );
+    mockTelegraf.stop.mockImplementation(() => resolvePolling());
   });
 
   afterEach(async () => {
-    if (bot && bot.isActive()) {
-      await bot.stop();
-    }
+    await bot.stop();
   });
 
   describe("Bot Authentication API Mocking", () => {
@@ -82,7 +88,6 @@ describe("Telegram API Mocking Integration Tests", () => {
       };
 
       mockTelegraf.telegram.getMe.mockResolvedValue(mockBotInfo);
-      mockTelegraf.launch.mockResolvedValue(undefined);
 
       await bot.start();
 
@@ -132,6 +137,7 @@ describe("Telegram API Mocking Integration Tests", () => {
 
     beforeEach(() => {
       mockContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -1001234567890,
           type: "supergroup",
@@ -176,6 +182,10 @@ describe("Telegram API Mocking Integration Tests", () => {
 
       const chatInfo = await chatInfoService.getChatInfo(mockContext);
 
+      expect(mockTelegraf.telegram.getChat).toHaveBeenCalledWith(-1001234567890);
+      expect(mockTelegraf.telegram.getChatMembersCount).toHaveBeenCalledWith(-1001234567890);
+      expect(chatInfo).not.toHaveProperty("invite_link");
+      expect(chatInfo).not.toHaveProperty("pinned_message");
       expect(chatInfo.chatId).toBe(-1001234567890);
       expect(chatInfo.chatType).toBe("supergroup");
       expect(chatInfo.title).toBe("Test Supergroup");
@@ -217,6 +227,27 @@ describe("Telegram API Mocking Integration Tests", () => {
       expect(chatInfo.chatType).toBe("supergroup");
       expect(chatInfo.title).toBe("Test Supergroup");
       expect(chatInfo.memberCount).toBeUndefined();
+    });
+
+    it("replies to /info once with fresh public details when only the count lookup fails", async () => {
+      mockTelegraf.telegram.getChat.mockResolvedValue({
+        title: "Updated Group",
+        username: "updated_group",
+        description: "Public *description*",
+        invite_link: "https://t.me/+hidden",
+        pinned_message: { text: "Private content" },
+      });
+      mockTelegraf.telegram.getChatMembersCount.mockRejectedValue(new Error("Forbidden"));
+
+      await new InfoCommandHandler().handle(mockContext);
+
+      expect(mockContext.reply).toHaveBeenCalledTimes(1);
+      const [text] = jest.mocked(mockContext.reply).mock.calls[0]!;
+      expect(text).toContain("-1001234567890");
+      expect(text).toContain("Updated Group");
+      expect(text).toContain("@updated\\_group");
+      expect(text).toContain("Public \\*description\\*");
+      expect(text).not.toMatch(/成员数量|hidden|Private content|Forbidden/);
     });
 
     it("should handle getChatMembersCount API error", async () => {
@@ -264,6 +295,8 @@ describe("Telegram API Mocking Integration Tests", () => {
 
       expect(chatInfo.chatId).toBe(987654321);
       expect(chatInfo.chatType).toBe("private");
+      expect(chatInfo.username).toBe("testuser");
+      expect(mockTelegraf.telegram.getChatMembersCount).not.toHaveBeenCalled();
       expect(chatInfo.memberCount).toBeUndefined(); // Private chats don't have member counts
     });
 
@@ -276,8 +309,11 @@ describe("Telegram API Mocking Integration Tests", () => {
           title: "Test Channel",
           username: "test_channel",
         },
-        message: {
-          ...mockContext.message!,
+        message: undefined,
+        channelPost: {
+          message_id: 5,
+          date: 1735689600,
+          text: "/info",
           chat: {
             id: -1001111111111,
             type: "channel" as const,
@@ -298,6 +334,8 @@ describe("Telegram API Mocking Integration Tests", () => {
 
       const chatInfo = await chatInfoService.getChatInfo(channelContext);
 
+      expect(mockTelegraf.telegram.getChat).toHaveBeenCalledWith(-1001111111111);
+      expect(mockTelegraf.telegram.getChatMembersCount).toHaveBeenCalledWith(-1001111111111);
       expect(chatInfo.chatId).toBe(-1001111111111);
       expect(chatInfo.chatType).toBe("channel");
       expect(chatInfo.title).toBe("Test Channel");
@@ -315,6 +353,7 @@ describe("Telegram API Mocking Integration Tests", () => {
 
     it("should handle rate limiting in chat info requests", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -358,7 +397,6 @@ describe("Telegram API Mocking Integration Tests", () => {
       };
 
       mockTelegraf.telegram.getMe.mockResolvedValue(minimalBotInfo);
-      mockTelegraf.launch.mockResolvedValue(undefined);
 
       await bot.start();
 
@@ -370,6 +408,7 @@ describe("Telegram API Mocking Integration Tests", () => {
 
     it("should handle chat info with different field combinations", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -422,7 +461,7 @@ describe("Telegram API Mocking Integration Tests", () => {
 
       for (const chatInfoData of chatInfoVariations) {
         mockTelegraf.telegram.getChat.mockResolvedValue(chatInfoData);
-        mockTelegraf.telegram.getChatMembersCount.mockResolvedValue(Math.floor(Math.random() * 100) + 1);
+        mockTelegraf.telegram.getChatMembersCount.mockResolvedValue(12);
 
         const chatInfo = await chatInfoService.getChatInfo(mockContext);
 
@@ -459,10 +498,6 @@ describe("Telegram API Mocking Integration Tests", () => {
       // First call should fail
       await expect(bot.start()).rejects.toThrow("Network connection failed");
 
-      // Reset bot state for retry
-      bot = new TelegramBot(config);
-      mockTelegraf.launch.mockResolvedValue(undefined);
-
       // Second call should succeed
       await expect(bot.start()).resolves.not.toThrow();
       expect(bot.isActive()).toBe(true);
@@ -498,8 +533,6 @@ describe("Telegram API Mocking Integration Tests", () => {
         });
       });
 
-      mockTelegraf.launch.mockResolvedValue(undefined);
-
       const startTime = Date.now();
       await bot.start();
       const endTime = Date.now();
@@ -510,6 +543,7 @@ describe("Telegram API Mocking Integration Tests", () => {
 
     it("should handle concurrent API requests", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -560,10 +594,13 @@ describe("Telegram API Mocking Integration Tests", () => {
 
       const results = await Promise.all(promises);
 
+      expect(mockTelegraf.telegram.getChat).toHaveBeenCalledTimes(3);
+      expect(mockTelegraf.telegram.getChatMembersCount).toHaveBeenCalledTimes(3);
       // All requests should succeed
       results.forEach((result) => {
         expect(result.chatId).toBe(-123456789);
         expect(result.chatType).toBe("group");
+        expect(result.memberCount).toBe(25);
       });
     });
   });
@@ -591,9 +628,6 @@ describe("Telegram API Mocking Integration Tests", () => {
         } else {
           await expect(bot.start()).rejects.toThrow("Bot startup failed");
         }
-
-        // Reset for next iteration
-        bot = new TelegramBot(config);
       }
     });
   });

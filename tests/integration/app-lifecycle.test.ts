@@ -1,526 +1,218 @@
-/**
- * Application Lifecycle Integration Tests
- *
- * Implements Requirements:
- * - 1.1: Bot successfully joins groups and remains active
- * - 5.1: Bot handles network issues and logs errors
- * - 5.3: Bot records errors and provides clear error information
- *
- * Test Coverage:
- * - Complete application startup and shutdown cycles
- * - Environment configuration validation
- * - Graceful shutdown handling
- * - Process signal handling
- * - Configuration error scenarios
- * - Memory and resource management
- */
+import { once } from "node:events";
+import { createServer, Server } from "node:http";
+import { AddressInfo } from "node:net";
+import dotenv from "dotenv";
+import { Telegram } from "telegraf";
+import { TelegramBot } from "../../src/bot/bot-handler";
+import { main } from "../../src/index";
+import logger, { flushLogs } from "../../src/utils/logger";
 
-import {
-  main,
-  loadEnvironmentConfig,
-  initializeLogger,
-  createBotInstance,
-  setupGracefulShutdown,
-} from "../../src/index";
-import { BotConfig } from "../../src/types";
+jest.mock("../../src/utils/logger");
 
-// Mock environment variables
-const mockEnv = {
-  TELEGRAM_BOT_TOKEN: "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ-test-token",
-  LOG_LEVEL: "error",
-  NODE_ENV: "test",
-  PORT: "3000",
+const token = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
+const webhookUrl = "https://example.com/incoming/telegram";
+const secret = "test-secret_abc";
+const botInfo = {
+  id: 123456789,
+  is_bot: true as const,
+  first_name: "Test",
+  username: "test_bot",
+  can_join_groups: true,
+  can_read_all_group_messages: true,
+  supports_inline_queries: false,
 };
-
-// Mock process object
-const mockProcess = {
-  env: { ...mockEnv },
-  exit: jest.fn(),
-  pid: 12345,
-  version: "v18.0.0",
-  platform: "linux",
-  arch: "x64",
-  cwd: jest.fn(() => "/test/directory"),
-  memoryUsage: jest.fn(() => ({
-    rss: 50000000,
-    heapTotal: 30000000,
-    heapUsed: 20000000,
-    external: 1000000,
-  })),
-  uptime: jest.fn(() => 3600),
-  once: jest.fn(),
-  on: jest.fn(),
-};
-
-// Mock dotenv
-jest.mock("dotenv", () => ({
-  config: jest.fn(),
-}));
-
-// Mock Telegraf
-jest.mock("telegraf", () => {
-  const mockBot = {
-    telegram: {
-      getMe: jest.fn(),
-    },
-    launch: jest.fn(),
-    stop: jest.fn(),
-    catch: jest.fn(),
-    use: jest.fn(),
-    on: jest.fn(),
-  };
-
-  return {
-    Telegraf: jest.fn(() => mockBot),
-  };
-});
-
-// Mock global objects
-Object.defineProperty(globalThis, "process", {
-  value: mockProcess,
-  writable: true,
-});
-
-Object.defineProperty(globalThis, "require", {
-  value: jest.fn(),
-  writable: true,
-});
-
-Object.defineProperty(globalThis, "module", {
-  value: { exports: {} },
-  writable: true,
-});
-
-Object.defineProperty(globalThis, "console", {
-  value: {
-    log: jest.fn(),
-    error: jest.fn(),
-    warn: jest.fn(),
-    info: jest.fn(),
+const update = JSON.stringify({
+  update_id: 7,
+  message: {
+    message_id: 1,
+    date: 123456,
+    from: { id: 42, is_bot: false, first_name: "Test" },
+    chat: { id: 42, type: "private", first_name: "Test" },
+    text: "/chatid",
   },
-  writable: true,
 });
 
-describe("Application Lifecycle Integration Tests", () => {
-  let mockTelegraf: any;
+async function bind(port: number): Promise<Server> {
+  const server = createServer().listen(port);
+  await once(server, "listening");
+  return server;
+}
 
-  beforeEach(() => {
-    jest.clearAllMocks();
+function close(server: Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
 
-    // Reset process mock
-    mockProcess.env = { ...mockEnv };
-    mockProcess.exit.mockClear();
-    mockProcess.once.mockClear();
-    mockProcess.on.mockClear();
+function mockApi() {
+  // All Telegraf contexts use this prototype. Only the external transport is stubbed.
+  return jest.spyOn(Telegram.prototype, "callApi").mockImplementation(async (method) => {
+    if (method === "getMe") return botInfo;
+    if (method === "setWebhook" || method === "sendMessage") return true;
+    throw new Error(`Unexpected Telegram call: ${method}`);
+  });
+}
 
-    // Get mocked Telegraf instance
-    const { Telegraf } = require("telegraf");
-    if (Telegraf.mock.results.length > 0) {
-      mockTelegraf = Telegraf.mock.results[Telegraf.mock.results.length - 1].value;
+describe("Application lifecycle", () => {
+  let api: ReturnType<typeof mockApi>;
+  let port: number;
+  const handlers = new Map<string, (error?: Error) => Promise<void>>();
+
+  function request(path: string, init?: Parameters<typeof fetch>[1]) {
+    return fetch(`http://127.0.0.1:${port}${path}`, init);
+  }
+
+  function post(header: string, body = update) {
+    return request("/incoming/telegram", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": header, "Content-Type": "application/json" },
+      body,
+    });
+  }
+
+  beforeEach(async () => {
+    const probe = await bind(0);
+    port = (probe.address() as AddressInfo).port;
+    await close(probe);
+    jest.replaceProperty(process, "env", {
+      TELEGRAM_BOT_TOKEN: token,
+      NODE_ENV: "test",
+      PORT: String(port),
+      ENABLE_WEBHOOK: "true",
+      WEBHOOK_URL: webhookUrl,
+      WEBHOOK_SECRET: secret,
+    });
+    jest.spyOn(dotenv, "config").mockReturnValue({});
+    api = mockApi();
+    handlers.clear();
+    jest.spyOn(process, "exit").mockReturnValue(undefined as never);
+    jest.spyOn(process, "once").mockImplementation((event, handler) => {
+      handlers.set(String(event), handler as (error?: Error) => Promise<void>);
+      return process;
+    });
+  });
+
+  afterEach(async () => {
+    await handlers.get("SIGTERM")?.();
+  });
+
+  it("authenticates webhook requests and dispatches real Telegraf updates over HTTP", async () => {
+    await main();
+    expect(process.exit).not.toHaveBeenCalled();
+    expect(api).toHaveBeenCalledWith("setWebhook", expect.objectContaining({
+      url: webhookUrl,
+      secret_token: secret,
+      allowed_updates: expect.arrayContaining(["message", "channel_post"]),
+    }));
+    expect((await request("/health")).status).toBe(200);
+    expect((await request("/incoming/telegram", { method: "POST", body: update })).status).toBe(403);
+    expect((await post("wrong-secret")).status).toBe(403);
+    expect((await post(secret, "broken json")).status).toBe(415);
+    expect(api.mock.calls.map(([method]) => method)).toEqual(["getMe", "setWebhook"]);
+    expect((await post(secret)).status).toBe(200);
+    expect(api).toHaveBeenCalledWith("sendMessage", expect.objectContaining({
+      chat_id: 42,
+      text: expect.stringContaining("42"),
+    }));
+  });
+
+  it("reports unavailable before authentication and recovers after a transient failure", async () => {
+    let started!: () => void;
+    let resume!: () => void;
+    const firstRequest = new Promise<void>((resolve) => { started = resolve; });
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    api.mockImplementationOnce(async () => {
+      started();
+      await paused;
+      throw new Error("network timeout");
+    });
+    const startup = main();
+    await firstRequest;
+    try {
+      expect((await request("/health")).status).toBe(503);
+      expect((await post(secret)).status).toBe(503);
+    } finally {
+      resume();
+      await startup;
+    }
+    expect((await request("/health")).status).toBe(200);
+    expect(api.mock.calls.map(([method]) => method)).toEqual(["getMe", "getMe", "setWebhook"]);
+  });
+
+  it("releases the HTTP listener if long polling terminates unexpectedly", async () => {
+    process.env.ENABLE_WEBHOOK = "false";
+    api.mockResolvedValueOnce(botInfo)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error("polling conflict"))
+      .mockResolvedValueOnce([]);
+    const stopped = new Promise<void>((resolve) => {
+      jest.mocked(process.exit).mockImplementation(() => {
+        resolve();
+        return undefined as never;
+      });
+    });
+    await main();
+    await stopped;
+    expect(api.mock.calls.slice(0, 3).map(([method]) => method)).toEqual(["getMe", "deleteWebhook", "getUpdates"]);
+    expect(process.exit).toHaveBeenCalledWith(1);
+    await close(await bind(port));
+  });
+
+  it.each(["SIGTERM", "SIGINT"])("stops and releases the listener exactly once on %s", async (signal) => {
+    const stop = jest.spyOn(TelegramBot.prototype, "stop");
+    await main();
+    await Promise.all([handlers.get(signal)!(), handlers.get("SIGTERM")!()]);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(flushLogs).toHaveBeenCalledTimes(1);
+    expect(process.exit).toHaveBeenCalledTimes(1);
+    expect(process.exit).toHaveBeenCalledWith(0);
+    await close(await bind(port));
+  });
+
+  it.each(["uncaughtException", "unhandledRejection"])("exits with failure after %s", async (event) => {
+    await main();
+    await handlers.get(event)!(new Error("fatal"));
+    expect(process.exit).toHaveBeenCalledWith(1);
+    await close(await bind(port));
+  });
+
+  it("propagates shutdown failures without leaving a listener", async () => {
+    const stop = TelegramBot.prototype.stop;
+    jest.spyOn(TelegramBot.prototype, "stop").mockImplementation(async function (this: TelegramBot) {
+      await stop.call(this);
+      throw new Error("shutdown failed");
+    });
+    await main();
+    await handlers.get("SIGTERM")!();
+    expect(process.exit).toHaveBeenCalledWith(1);
+    await close(await bind(port));
+  });
+
+  it("rejects invalid configuration before any Telegram request", async () => {
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    await main();
+    expect(api).not.toHaveBeenCalled();
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.any(String), {
+      error: expect.stringContaining("TELEGRAM_BOT_TOKEN"),
+    });
+  });
+
+  it("does not register the webhook when the port is already occupied", async () => {
+    const otherServer = await bind(port);
+    try {
+      await main();
+      expect(api).not.toHaveBeenCalled();
+      expect(process.exit).toHaveBeenCalledWith(1);
+    } finally {
+      await close(otherServer);
     }
   });
 
-  describe("Environment Configuration Loading", () => {
-    it("should load valid environment configuration", () => {
-      const config = loadEnvironmentConfig();
-
-      expect(config).toEqual({
-        token: "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ-test-token",
-        logLevel: "error",
-        webhookUrl: undefined,
-        port: 3000,
-      });
-    });
-
-    it("should throw error for missing bot token", () => {
-      delete mockProcess.env.TELEGRAM_BOT_TOKEN;
-
-      expect(() => loadEnvironmentConfig()).toThrow("TELEGRAM_BOT_TOKEN environment variable is required");
-    });
-
-    it("should throw error for invalid token format", () => {
-      mockProcess.env.TELEGRAM_BOT_TOKEN = "invalid-token-format";
-
-      expect(() => loadEnvironmentConfig()).toThrow("Invalid TELEGRAM_BOT_TOKEN format");
-    });
-
-    it("should handle invalid log level gracefully", () => {
-      mockProcess.env.LOG_LEVEL = "invalid-level";
-
-      const config = loadEnvironmentConfig();
-
-      expect(config.logLevel).toBe("invalid-level"); // Should still accept it but warn
-    });
-
-    it("should throw error for invalid port", () => {
-      mockProcess.env.PORT = "invalid-port";
-
-      expect(() => loadEnvironmentConfig()).toThrow("Invalid PORT number");
-    });
-
-    it("should handle port out of range", () => {
-      mockProcess.env.PORT = "99999";
-
-      expect(() => loadEnvironmentConfig()).toThrow("Invalid PORT number");
-    });
-
-    it("should handle optional webhook URL", () => {
-      mockProcess.env.WEBHOOK_URL = "https://example.com/webhook";
-
-      const config = loadEnvironmentConfig();
-
-      expect(config.webhookUrl).toBe("https://example.com/webhook");
-    });
-
-    it("should use default values for optional settings", () => {
-      delete mockProcess.env.LOG_LEVEL;
-      delete mockProcess.env.PORT;
-
-      const config = loadEnvironmentConfig();
-
-      expect(config.logLevel).toBe("info");
-      expect(config.port).toBe(3000);
-    });
-  });
-
-  describe("Logger Initialization", () => {
-    it("should initialize logger with proper configuration", () => {
-      expect(() => initializeLogger("info")).not.toThrow();
-    });
-
-    it("should handle different log levels", () => {
-      const logLevels = ["error", "warn", "info", "http", "debug"];
-
-      logLevels.forEach((level) => {
-        expect(() => initializeLogger(level)).not.toThrow();
-      });
-    });
-
-    it("should log startup information", () => {
-      initializeLogger("info");
-
-      // Logger should have been called (implementation specific)
-      // This test verifies the function doesn't crash
-      expect(true).toBe(true);
-    });
-  });
-
-  describe("Bot Instance Creation", () => {
-    let config: BotConfig;
-
-    beforeEach(() => {
-      config = {
-        token: "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ-test-token",
-        logLevel: "error",
-        port: 3000,
-      };
-
-      if (mockTelegraf) {
-        mockTelegraf.telegram.getMe.mockResolvedValue({
-          id: 123456789,
-          username: "test_bot",
-          first_name: "Test Bot",
-          can_join_groups: true,
-          can_read_all_group_messages: true,
-          supports_inline_queries: false,
-        });
-      }
-    });
-
-    it("should create bot instance successfully", async () => {
-      const bot = await createBotInstance(config);
-
-      expect(bot).toBeDefined();
-      expect(mockTelegraf?.telegram.getMe).toHaveBeenCalled();
-    });
-
-    it("should handle authentication errors during creation", async () => {
-      if (mockTelegraf) {
-        mockTelegraf.telegram.getMe.mockRejectedValue(new Error("401: Unauthorized"));
-      }
-
-      await expect(createBotInstance(config)).rejects.toThrow("Bot authentication failed");
-    });
-
-    it("should handle network errors during creation", async () => {
-      if (mockTelegraf) {
-        mockTelegraf.telegram.getMe.mockRejectedValue(new Error("network timeout"));
-      }
-
-      await expect(createBotInstance(config)).rejects.toThrow("Network connection failed");
-    });
-
-    it("should handle generic errors during creation", async () => {
-      if (mockTelegraf) {
-        mockTelegraf.telegram.getMe.mockRejectedValue(new Error("Unknown error"));
-      }
-
-      await expect(createBotInstance(config)).rejects.toThrow("Bot initialization failed");
-    });
-
-    it("should log bot information on successful creation", async () => {
-      const bot = await createBotInstance(config);
-
-      expect(bot).toBeDefined();
-      // Verify that bot info was retrieved and logged
-      expect(mockTelegraf?.telegram.getMe).toHaveBeenCalled();
-    });
-  });
-
-  describe("Graceful Shutdown Setup", () => {
-    let mockBot: any;
-
-    beforeEach(() => {
-      mockBot = {
-        isActive: jest.fn(() => true),
-        stop: jest.fn().mockResolvedValue(undefined),
-      };
-    });
-
-    it("should setup signal handlers", () => {
-      setupGracefulShutdown(mockBot);
-
-      expect(mockProcess.once).toHaveBeenCalledWith("SIGINT", expect.any(Function));
-      expect(mockProcess.once).toHaveBeenCalledWith("SIGTERM", expect.any(Function));
-    });
-
-    it("should setup exception handlers", () => {
-      setupGracefulShutdown(mockBot);
-
-      expect(mockProcess.on).toHaveBeenCalledWith("uncaughtException", expect.any(Function));
-      expect(mockProcess.on).toHaveBeenCalledWith("unhandledRejection", expect.any(Function));
-    });
-
-    it("should handle SIGINT signal", async () => {
-      setupGracefulShutdown(mockBot);
-
-      // Get the SIGINT handler
-      const sigintHandler = mockProcess.once.mock.calls.find((call) => call[0] === "SIGINT")?.[1];
-
-      expect(sigintHandler).toBeDefined();
-
-      // Execute the handler
-      await sigintHandler();
-
-      expect(mockBot.stop).toHaveBeenCalled();
-      expect(mockProcess.exit).toHaveBeenCalledWith(0);
-    });
-
-    it("should handle SIGTERM signal", async () => {
-      setupGracefulShutdown(mockBot);
-
-      // Get the SIGTERM handler
-      const sigtermHandler = mockProcess.once.mock.calls.find((call) => call[0] === "SIGTERM")?.[1];
-
-      expect(sigtermHandler).toBeDefined();
-
-      // Execute the handler
-      await sigtermHandler();
-
-      expect(mockBot.stop).toHaveBeenCalled();
-      expect(mockProcess.exit).toHaveBeenCalledWith(0);
-    });
-
-    it("should handle uncaught exceptions", async () => {
-      setupGracefulShutdown(mockBot);
-
-      // Get the uncaught exception handler
-      const exceptionHandler = mockProcess.on.mock.calls.find((call) => call[0] === "uncaughtException")?.[1];
-
-      expect(exceptionHandler).toBeDefined();
-
-      const testError = new Error("Uncaught test error");
-
-      // Execute the handler
-      await exceptionHandler(testError);
-
-      expect(mockBot.stop).toHaveBeenCalled();
-      expect(mockProcess.exit).toHaveBeenCalledWith(1);
-    });
-
-    it("should handle unhandled promise rejections", async () => {
-      setupGracefulShutdown(mockBot);
-
-      // Get the unhandled rejection handler
-      const rejectionHandler = mockProcess.on.mock.calls.find((call) => call[0] === "unhandledRejection")?.[1];
-
-      expect(rejectionHandler).toBeDefined();
-
-      const testReason = new Error("Unhandled rejection");
-      const testPromise = Promise.reject(testReason);
-
-      // Execute the handler
-      await rejectionHandler(testReason, testPromise);
-
-      expect(mockBot.stop).toHaveBeenCalled();
-      expect(mockProcess.exit).toHaveBeenCalledWith(1);
-    });
-
-    it("should handle shutdown errors gracefully", async () => {
-      mockBot.stop.mockRejectedValue(new Error("Shutdown error"));
-      setupGracefulShutdown(mockBot);
-
-      const sigintHandler = mockProcess.once.mock.calls.find((call) => call[0] === "SIGINT")?.[1];
-
-      // Should handle shutdown error and still exit
-      await sigintHandler();
-
-      expect(mockBot.stop).toHaveBeenCalled();
-      expect(mockProcess.exit).toHaveBeenCalledWith(1);
-    });
-
-    it("should prevent multiple shutdown attempts", async () => {
-      setupGracefulShutdown(mockBot);
-
-      const sigintHandler = mockProcess.once.mock.calls.find((call) => call[0] === "SIGINT")?.[1];
-
-      // Simulate multiple rapid signals
-      const promise1 = sigintHandler();
-      const promise2 = sigintHandler();
-
-      await Promise.all([promise1, promise2]);
-
-      // Bot stop should only be called once
-      expect(mockBot.stop).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe("Complete Application Lifecycle", () => {
-    it("should handle successful startup and shutdown cycle", async () => {
-      // Mock successful responses
-      if (mockTelegraf) {
-        mockTelegraf.telegram.getMe.mockResolvedValue({
-          id: 123456789,
-          username: "test_bot",
-          first_name: "Test Bot",
-        });
-        mockTelegraf.launch.mockResolvedValue(undefined);
-      }
-
-      // Note: main() function runs indefinitely, so we can't test it directly
-      // Instead, we test the individual components that make up the lifecycle
-
-      const config = loadEnvironmentConfig();
-      expect(config).toBeDefined();
-
-      initializeLogger(config.logLevel);
-
-      const bot = await createBotInstance(config);
-      expect(bot).toBeDefined();
-
-      setupGracefulShutdown(bot);
-
-      // Verify all components were initialized
-      expect(mockProcess.once).toHaveBeenCalledWith("SIGINT", expect.any(Function));
-      expect(mockProcess.once).toHaveBeenCalledWith("SIGTERM", expect.any(Function));
-    });
-
-    it("should handle startup failure gracefully", async () => {
-      // Mock startup failure
-      if (mockTelegraf) {
-        mockTelegraf.telegram.getMe.mockRejectedValue(new Error("Startup failed"));
-      }
-
-      const config = loadEnvironmentConfig();
-
-      await expect(createBotInstance(config)).rejects.toThrow();
-    });
-
-    it("should handle configuration errors during startup", () => {
-      delete mockProcess.env.TELEGRAM_BOT_TOKEN;
-
-      expect(() => loadEnvironmentConfig()).toThrow();
-    });
-  });
-
-  describe("Resource Management", () => {
-    it("should track memory usage during startup", () => {
-      initializeLogger("info");
-
-      expect(mockProcess.memoryUsage).toHaveBeenCalled();
-    });
-
-    it("should log process information", () => {
-      initializeLogger("info");
-
-      // Verify process information was accessed
-      expect(mockProcess.pid).toBeDefined();
-      expect(mockProcess.version).toBeDefined();
-      expect(mockProcess.platform).toBeDefined();
-    });
-
-    it("should handle process information gracefully when unavailable", () => {
-      // Temporarily remove process properties
-      const originalPid = mockProcess.pid;
-      delete (mockProcess as any).pid;
-
-      expect(() => initializeLogger("info")).not.toThrow();
-
-      // Restore
-      mockProcess.pid = originalPid;
-    });
-  });
-
-  describe("Error Scenarios", () => {
-    it("should handle missing process object gracefully", () => {
-      // Temporarily remove process
-      const originalProcess = (globalThis as any).process;
-      delete (globalThis as any).process;
-
-      expect(() => loadEnvironmentConfig()).toThrow();
-
-      // Restore
-      (globalThis as any).process = originalProcess;
-    });
-
-    it("should handle missing environment variables object", () => {
-      delete mockProcess.env;
-
-      expect(() => loadEnvironmentConfig()).toThrow();
-    });
-
-    it("should handle dotenv configuration errors", () => {
-      const dotenv = require("dotenv");
-      dotenv.config.mockImplementation(() => {
-        throw new Error("dotenv error");
-      });
-
-      // Should still work even if dotenv fails
-      expect(() => loadEnvironmentConfig()).not.toThrow();
-    });
-  });
-
-  describe("Development vs Production Behavior", () => {
-    it("should handle development environment", () => {
-      mockProcess.env.NODE_ENV = "development";
-
-      const config = loadEnvironmentConfig();
-
-      expect(config).toBeDefined();
-    });
-
-    it("should handle production environment", () => {
-      mockProcess.env.NODE_ENV = "production";
-
-      const config = loadEnvironmentConfig();
-
-      expect(config).toBeDefined();
-    });
-
-    it("should handle test environment", () => {
-      mockProcess.env.NODE_ENV = "test";
-
-      const config = loadEnvironmentConfig();
-
-      expect(config).toBeDefined();
-    });
-
-    it("should handle missing NODE_ENV", () => {
-      delete mockProcess.env.NODE_ENV;
-
-      const config = loadEnvironmentConfig();
-
-      expect(config).toBeDefined();
-    });
+  it.each(["401 Unauthorized", "Unexpected failure"])("cleans up without retry on %s", async (error) => {
+    api.mockRejectedValue(new Error(error));
+    await main();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(logger.error).toHaveBeenCalled();
+    await close(await bind(port));
   });
 });

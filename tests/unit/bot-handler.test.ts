@@ -35,6 +35,7 @@ jest.mock("../../src/commands/command-router", () => {
   const mockCommandRouter = jest.fn().mockImplementation(() => ({
     addMiddleware: jest.fn(),
     routeCommand: jest.fn(),
+    stop: jest.fn(),
   }));
 
   // Add static methods to the mock constructor
@@ -57,6 +58,8 @@ jest.mock("../../src/utils/error-handler", () => ({
 describe("TelegramBot", () => {
   let bot: TelegramBot;
   let config: BotConfig;
+  let mockBot: any;
+  let failPolling: (err: Error) => void;
 
   beforeEach(() => {
     config = {
@@ -66,9 +69,15 @@ describe("TelegramBot", () => {
     };
 
     bot = new TelegramBot(config);
+    mockBot = require("telegraf").Telegraf.mock.results.at(-1).value;
+    mockBot.launch.mockImplementation(() => new Promise<void>((resolve, reject) => {
+      mockBot.stop.mockImplementation(resolve);
+      failPolling = reject;
+    }));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await bot.stop();
     jest.clearAllMocks();
   });
 
@@ -85,17 +94,23 @@ describe("TelegramBot", () => {
       expect(bot.isActive()).toBe(true);
     });
 
+    it("marks an interrupted polling loop as unhealthy and reports the failure", async () => {
+      const fatal = jest.fn();
+      await bot.start(fatal);
+      const conflict = new Error("409: Conflict");
+      failPolling(conflict);
+      await Promise.resolve();
+      expect(bot.isActive()).toBe(false);
+      expect(fatal).toHaveBeenCalledWith(conflict);
+    });
+
     it("should handle invalid token error", async () => {
-      const { Telegraf } = require("telegraf");
-      const mockBot = new Telegraf();
       mockBot.telegram.getMe.mockRejectedValue(new Error("401 Unauthorized"));
 
       await expect(bot.start()).rejects.toThrow("Invalid bot token");
     });
 
     it("should handle network errors", async () => {
-      const { Telegraf } = require("telegraf");
-      const mockBot = new Telegraf();
       mockBot.telegram.getMe.mockRejectedValue(new Error("network timeout"));
 
       await expect(bot.start()).rejects.toThrow("Network connection failed");
@@ -129,8 +144,6 @@ describe("TelegramBot", () => {
     });
 
     it("should handle API errors", async () => {
-      const { Telegraf } = require("telegraf");
-      const mockBot = new Telegraf();
       mockBot.telegram.getMe.mockRejectedValue(new Error("API Error"));
 
       await expect(bot.getBotInfo()).rejects.toThrow("API Error");

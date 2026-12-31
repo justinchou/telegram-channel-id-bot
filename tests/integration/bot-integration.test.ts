@@ -59,6 +59,9 @@ describe("TelegramBot Integration Tests", () => {
     const { Telegraf } = require("telegraf");
     bot = new TelegramBot(config);
     mockTelegraf = Telegraf.mock.results[Telegraf.mock.results.length - 1].value;
+    mockTelegraf.launch.mockImplementation(() => new Promise<void>((resolve) => {
+      mockTelegraf.stop.mockImplementation(resolve);
+    }));
   });
 
   afterEach(async () => {
@@ -84,7 +87,6 @@ describe("TelegramBot Integration Tests", () => {
         supports_inline_queries: false,
       });
 
-      mockTelegraf.launch.mockResolvedValue(undefined);
 
       await bot.start();
 
@@ -118,7 +120,6 @@ describe("TelegramBot Integration Tests", () => {
         username: "test_bot",
         first_name: "Test Bot",
       });
-      mockTelegraf.launch.mockResolvedValue(undefined);
 
       await bot.start();
       expect(bot.isActive()).toBe(true);
@@ -141,7 +142,6 @@ describe("TelegramBot Integration Tests", () => {
         username: "test_bot",
         first_name: "Test Bot",
       });
-      mockTelegraf.launch.mockResolvedValue(undefined);
 
       // First cycle
       await bot.start();
@@ -188,6 +188,7 @@ describe("TelegramBot Integration Tests", () => {
       expect(mockTelegraf.catch).toHaveBeenCalled();
       expect(mockTelegraf.use).toHaveBeenCalled();
       expect(mockTelegraf.on).toHaveBeenCalledWith("text", expect.any(Function));
+      expect(mockTelegraf.on).toHaveBeenCalledWith("channel_post", expect.any(Function));
       expect(mockTelegraf.on).toHaveBeenCalledWith("my_chat_member", expect.any(Function));
       expect(mockTelegraf.on).toHaveBeenCalledWith("new_chat_members", expect.any(Function));
       expect(mockTelegraf.on).toHaveBeenCalledWith("inline_query", expect.any(Function));
@@ -330,7 +331,7 @@ describe("TelegramBot Integration Tests", () => {
         expect.objectContaining({
           type: "article",
           id: "chatid",
-          title: "获取当前聊天 ID",
+          title: "如何获取当前聊天 ID",
         }),
       ]);
     });
@@ -412,7 +413,6 @@ describe("TelegramBot Integration Tests", () => {
         username: "test_bot",
         first_name: "Test Bot",
       });
-      mockTelegraf.launch.mockResolvedValue(undefined);
 
       await bot.start();
       expect(bot.isActive()).toBe(true);

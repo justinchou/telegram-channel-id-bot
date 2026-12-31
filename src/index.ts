@@ -1,341 +1,155 @@
-/**
- * Main application entry point for Telegram Chat ID Bot
- *
- * Implements Requirements:
- * - 1.1: Bot successfully joins groups and remains active
- * - 5.1: Bot automatically retries on network issues and logs errors
- * - 5.3: Bot records errors and provides clear error information
- *
- * Features:
- * - Environment variable configuration loading
- * - Logger initialization with proper log levels
- * - Bot instance creation and startup
- * - Graceful shutdown handling for SIGINT/SIGTERM
- * - Comprehensive error handling and logging
- * - Process exit code management
- */
-
-// @ts-ignore - dotenv types may not be available in all environments
-const dotenv = require("dotenv");
+import { once } from "node:events";
+import { createServer, Server } from "node:http";
+import dotenv from "dotenv";
 import { TelegramBot } from "./bot/bot-handler";
 import { BotConfig } from "./types";
-import logger from "./utils/logger";
+import logger, { flushLogs, LogLevel } from "./utils/logger";
+import { quickRetryHandler } from "./utils/retry-handler";
 
-/**
- * Load and validate environment variables
- * Implements requirement 5.3: Clear error information for configuration issues
- */
-function loadEnvironmentConfig(): BotConfig {
-  // Load environment variables from .env file
-  dotenv.config();
+export function loadEnvironmentConfig(): BotConfig {
+  // dotenv preserves existing environment values and the first file's values.
+  const env = process.env.NODE_ENV || "development";
+  dotenv.config({ path: [`.env.${env}`, ".env"] });
 
-  const proc = (globalThis as any).process;
-  const token = proc?.env?.TELEGRAM_BOT_TOKEN;
-  const logLevel = proc?.env?.LOG_LEVEL || "info";
-  const webhookUrl = proc?.env?.WEBHOOK_URL;
-  const port = parseInt(proc?.env?.PORT || "3000", 10);
-  const nodeEnv = proc?.env?.NODE_ENV || "development";
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN environment variable is required.");
+  if (!/^\d+:[A-Za-z0-9_-]{35}$/.test(token)) throw new Error("Invalid TELEGRAM_BOT_TOKEN format.");
 
-  // Validate required environment variables
-  if (!token) {
-    const errorMessage =
-      "TELEGRAM_BOT_TOKEN environment variable is required. Please check your .env file or environment configuration.";
-    logger.error("Configuration validation failed", {
-      error: errorMessage,
-      nodeEnv,
-      availableEnvVars: Object.keys(proc?.env || {}).filter(
-        (key) => key.startsWith("TELEGRAM_") || key.startsWith("LOG_") || key.startsWith("NODE_")
-      ),
-    });
-    throw new Error(errorMessage);
+  const portText = process.env.PORT || "3000";
+  const port = Number(portText);
+  if (!/^\d+$/.test(portText) || port < 1 || port > 65535) {
+    throw new Error("Invalid PORT number. Port must be between 1 and 65535.");
   }
 
-  // Validate token format (basic check)
-  if (!token.match(/^\d+:[A-Za-z0-9_-]{35}$/)) {
-    const errorMessage = "Invalid TELEGRAM_BOT_TOKEN format. Token should be in format: 'bot_id:bot_token'";
-    logger.error("Token validation failed", {
-      error: errorMessage,
-      tokenLength: token.length,
-      tokenPrefix: token.substring(0, 10) + "...",
-    });
-    throw new Error(errorMessage);
+  const logLevel = Object.values(LogLevel).find((level) => level === process.env.LOG_LEVEL) || LogLevel.INFO;
+  if (process.env.LOG_LEVEL && process.env.LOG_LEVEL !== logLevel) {
+    logger.warn("Invalid LOG_LEVEL, using 'info' as default");
   }
 
-  // Validate log level
-  const validLogLevels = ["error", "warn", "info", "http", "debug"];
-  if (!validLogLevels.includes(logLevel)) {
-    logger.warn("Invalid LOG_LEVEL, using 'info' as default", {
-      providedLogLevel: logLevel,
-      validLogLevels,
-    });
+  const config: BotConfig = { token, logLevel, port };
+  const rateLimit = process.env.RATE_LIMIT_ENABLED?.trim().toLowerCase();
+  if (rateLimit && rateLimit !== "true" && rateLimit !== "false") {
+    throw new Error("RATE_LIMIT_ENABLED must be true or false.");
+  }
+  if (rateLimit === "false") {
+    config.maxRequestsPerMinute = false;
+  } else if (process.env.MAX_REQUESTS_PER_MINUTE) {
+    const max = Number(process.env.MAX_REQUESTS_PER_MINUTE);
+    if (!Number.isSafeInteger(max) || max < 1) throw new Error("Invalid MAX_REQUESTS_PER_MINUTE.");
+    config.maxRequestsPerMinute = max;
   }
 
-  // Validate port number
-  if (isNaN(port) || port < 1 || port > 65535) {
-    const errorMessage = `Invalid PORT number: ${proc?.env?.PORT}. Port must be between 1 and 65535.`;
-    logger.error("Port validation failed", {
-      error: errorMessage,
-      providedPort: proc?.env?.PORT,
-    });
-    throw new Error(errorMessage);
+  const mode = process.env.ENABLE_WEBHOOK?.trim().toLowerCase();
+  const webhookUrl = process.env.WEBHOOK_URL?.trim();
+  if (mode && mode !== "true" && mode !== "false") {
+    throw new Error("ENABLE_WEBHOOK must be true or false.");
+  }
+  if (mode === "false" || (!mode && !webhookUrl)) return config;
+
+  const url = webhookUrl && URL.canParse(webhookUrl) ? new URL(webhookUrl) : undefined;
+  if (
+    !url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+    url.pathname === "/health" || !["", "80", "88", "8443"].includes(url.port)
+  ) {
+    throw new Error("Invalid WEBHOOK_URL. Provide an HTTPS URL for Telegram, separate from /health.");
   }
 
-  const config: BotConfig = {
-    token,
-    logLevel,
-    webhookUrl,
-    port,
-  };
-
-  logger.info("Environment configuration loaded successfully", {
-    nodeEnv,
-    logLevel,
-    port,
-    hasWebhookUrl: !!webhookUrl,
-    tokenPrefix: token.substring(0, 10) + "...",
-  });
-
-  return config;
+  const webhookSecret = process.env.WEBHOOK_SECRET;
+  if (!webhookSecret || !/^[A-Za-z0-9_-]{1,256}$/.test(webhookSecret)) {
+    throw new Error("WEBHOOK_SECRET must contain 1–256 letters, numbers, underscores or hyphens.");
+  }
+  return { ...config, webhookUrl: url.href, webhookSecret };
 }
 
-/**
- * Initialize application logger with proper configuration
- * Implements requirement 5.1: Proper error logging
- */
-function initializeLogger(logLevel: string): void {
-  // The logger is already initialized in the logger module
-  // This function serves as a validation and configuration point
-
-  const proc = (globalThis as any).process;
-
-  logger.info("Logger initialized", {
-    logLevel,
-    timestamp: new Date().toISOString(),
-    nodeVersion: proc?.version,
-    platform: proc?.platform,
-    arch: proc?.arch,
+export async function startHttpServer(
+  bot: Pick<TelegramBot, "isActive" | "webhookHandler">,
+  config: BotConfig
+): Promise<Server> {
+  const webhookPath = config.webhookUrl && new URL(config.webhookUrl).pathname;
+  const server = createServer(async (req, res) => {
+    if (req.method === "GET" && req.url === "/health") {
+      const active = bot.isActive();
+      res.writeHead(active ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ status: active ? "ok" : "unavailable" }));
+    } else if (webhookPath && req.method === "POST" && req.url === webhookPath) {
+      if (!bot.isActive()) {
+        res.writeHead(503).end();
+        return;
+      }
+      // Telegraf compares header values as strings. Never coerce a missing header.
+      if (!req.headers["x-telegram-bot-api-secret-token"]) {
+        res.writeHead(403).end();
+        return;
+      }
+      try {
+        await bot.webhookHandler(req, res);
+      } catch {
+        logger.error("Failed to handle Telegram webhook");
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      }
+    } else {
+      res.writeHead(404).end();
+    }
   });
 
-  // Log startup information
-  logger.info("Starting Telegram Chat ID Bot", {
-    version: "1.0.0",
-    nodeEnv: proc?.env?.NODE_ENV || "development",
-    pid: proc?.pid,
-    cwd: proc?.cwd?.(),
-  });
+  await once(server.listen(config.port), "listening");
+  return server;
 }
 
-/**
- * Create and configure bot instance
- * Implements requirement 1.1: Bot successfully joins groups and remains active
- */
-async function createBotInstance(config: BotConfig): Promise<TelegramBot> {
+export async function main(): Promise<void> {
+  let server: Server | undefined;
+  let bot: TelegramBot | undefined;
+  let stopping = false;
+
+  async function shutdown(exitCode: number): Promise<void> {
+    if (stopping) return;
+    stopping = true;
+
+    const timeout = setTimeout(() => process.exit(1), 10_000);
+    try {
+      const closing = server && new Promise<void>((resolve) => server?.close(() => resolve()));
+      await Promise.all([closing, bot?.stop()]);
+    } catch {
+      logger.error("Failed to stop bot cleanly");
+      exitCode = 1;
+    }
+    await flushLogs();
+    clearTimeout(timeout);
+    process.exit(exitCode);
+  }
+
+  function fatal(error: unknown): Promise<void> {
+    logger.error("Bot stopped after a fatal error", {
+      error: error instanceof Error ? error.message : "Unknown error",
+    });
+    return shutdown(1);
+  }
+
   try {
-    logger.info("Creating bot instance", {
-      tokenPrefix: config.token.substring(0, 10) + "...",
+    const config = loadEnvironmentConfig();
+    logger.info("Starting Telegram Chat ID Bot", {
+      port: config.port,
+      mode: config.webhookUrl ? "webhook" : "polling",
       logLevel: config.logLevel,
     });
 
-    const bot = new TelegramBot(config);
+    const instance = new TelegramBot(config);
+    bot = instance;
+    // Bind before registering the webhook. While Telegram is starting, return 503.
+    server = await startHttpServer(instance, config);
+    process.once("SIGINT", () => shutdown(0));
+    process.once("SIGTERM", () => shutdown(0));
+    process.once("uncaughtException", fatal);
+    process.once("unhandledRejection", fatal);
 
-    // Validate bot configuration by getting bot info
-    const botInfo = await bot.getBotInfo();
-    logger.info("Bot instance created successfully", {
-      botId: botInfo.id,
-      botUsername: botInfo.username,
-      botName: botInfo.first_name,
-      canJoinGroups: botInfo.can_join_groups,
-      canReadAllGroupMessages: botInfo.can_read_all_group_messages,
-      supportsInlineQueries: botInfo.supports_inline_queries,
-    });
-
-    return bot;
+    await quickRetryHandler.retryWithBackoff(() => instance.start(fatal), "Bot startup");
+    logger.info("Telegram bot is ready");
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logger.error("Failed to create bot instance", {
-      error: errorMessage,
-      stack: error instanceof Error ? error.stack : undefined,
-      tokenPrefix: config.token.substring(0, 10) + "...",
-    });
-
-    // Provide specific error guidance
-    if (errorMessage.includes("401")) {
-      throw new Error("Bot authentication failed. Please verify your TELEGRAM_BOT_TOKEN is correct and active.");
-    }
-
-    if (errorMessage.includes("network") || errorMessage.includes("timeout")) {
-      throw new Error("Network connection failed. Please check your internet connection and try again.");
-    }
-
-    throw new Error(`Bot initialization failed: ${errorMessage}`);
+    await fatal(error);
   }
 }
 
-/**
- * Setup graceful shutdown handlers for the application
- * Implements requirement 5.1: Proper error handling and logging
- */
-function setupGracefulShutdown(bot: TelegramBot): void {
-  const proc = (globalThis as any).process;
-  let isShuttingDown = false;
-
-  const gracefulShutdown = async (signal: string, exitCode: number = 0) => {
-    if (isShuttingDown) {
-      logger.warn("Shutdown already in progress, forcing exit", { signal });
-      proc?.exit?.(1);
-      return;
-    }
-
-    isShuttingDown = true;
-    logger.info(`Received ${signal}, initiating graceful shutdown...`, {
-      signal,
-      pid: proc?.pid,
-      uptime: proc?.uptime?.(),
-    });
-
-    try {
-      // Stop the bot with timeout
-      const shutdownTimeout = setTimeout(() => {
-        logger.error("Shutdown timeout exceeded, forcing exit");
-        proc?.exit?.(1);
-      }, 10000); // 10 second timeout
-
-      if (bot.isActive()) {
-        await bot.stop();
-      }
-
-      clearTimeout(shutdownTimeout);
-
-      logger.info("Graceful shutdown completed successfully", {
-        signal,
-        exitCode,
-      });
-
-      proc?.exit?.(exitCode);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      logger.error("Error during graceful shutdown", {
-        error: errorMessage,
-        stack: error instanceof Error ? error.stack : undefined,
-        signal,
-      });
-
-      proc?.exit?.(1);
-    }
-  };
-
-  // Handle termination signals
-  if (proc) {
-    proc.once?.("SIGINT", () => gracefulShutdown("SIGINT", 0));
-    proc.once?.("SIGTERM", () => gracefulShutdown("SIGTERM", 0));
-
-    // Handle uncaught exceptions
-    proc.on?.("uncaughtException", (error: Error) => {
-      logger.error("Uncaught exception detected", {
-        error: error.message,
-        stack: error.stack,
-        pid: proc?.pid,
-      });
-
-      gracefulShutdown("UNCAUGHT_EXCEPTION", 1);
-    });
-
-    // Handle unhandled promise rejections
-    proc.on?.("unhandledRejection", (reason: any, promise: Promise<any>) => {
-      logger.error("Unhandled promise rejection detected", {
-        reason: reason instanceof Error ? reason.message : String(reason),
-        stack: reason instanceof Error ? reason.stack : undefined,
-        promise: promise.toString(),
-        pid: proc?.pid,
-      });
-
-      gracefulShutdown("UNHANDLED_REJECTION", 1);
-    });
-  }
-
-  logger.info("Graceful shutdown handlers registered", {
-    signals: ["SIGINT", "SIGTERM"],
-    handlers: ["uncaughtException", "unhandledRejection"],
-  });
+if (require.main === module) {
+  void main();
 }
-
-/**
- * Main application function
- * Orchestrates the entire application startup process
- *
- * Implements Requirements:
- * - 1.1: Bot successfully joins groups and remains active
- * - 5.1: Bot automatically retries on network issues and logs errors
- * - 5.3: Bot records errors and provides clear error information
- */
-async function main(): Promise<void> {
-  let bot: TelegramBot | null = null;
-
-  try {
-    // Step 1: Load and validate environment configuration
-    logger.info("=== Starting Telegram Chat ID Bot ===");
-    const config = loadEnvironmentConfig();
-
-    // Step 2: Initialize logger with proper configuration
-    initializeLogger(config.logLevel);
-
-    // Step 3: Create and configure bot instance
-    bot = await createBotInstance(config);
-
-    // Step 4: Setup graceful shutdown handling
-    setupGracefulShutdown(bot);
-
-    // Step 5: Start the bot
-    await bot.start();
-
-    const proc = (globalThis as any).process;
-    logger.info("=== Bot startup completed successfully ===", {
-      status: "running",
-      pid: proc?.pid,
-      memoryUsage: proc?.memoryUsage?.(),
-    });
-
-    // Keep the process alive
-    // The bot will handle all events and the process will be terminated
-    // only through graceful shutdown signals
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    const proc = (globalThis as any).process;
-
-    logger.error("=== Bot startup failed ===", {
-      error: errorMessage,
-      stack: error instanceof Error ? error.stack : undefined,
-      pid: proc?.pid,
-    });
-
-    // Attempt to stop bot if it was created
-    if (bot) {
-      try {
-        await bot.stop();
-      } catch (stopError) {
-        logger.error("Failed to stop bot during error cleanup", {
-          error: stopError instanceof Error ? stopError.message : String(stopError),
-        });
-      }
-    }
-
-    // Exit with error code
-    proc?.exit?.(1);
-  }
-}
-
-// Start the application if this file is run directly
-const req = (globalThis as any).require;
-const mod = (globalThis as any).module;
-const proc = (globalThis as any).process;
-
-if (req?.main === mod) {
-  main().catch((error) => {
-    const globalConsole = (globalThis as any).console;
-    globalConsole?.error?.("Fatal error in main function:", error);
-    proc?.exit?.(1);
-  });
-}
-
-// Export main function for testing purposes
-export { main, loadEnvironmentConfig, initializeLogger, createBotInstance, setupGracefulShutdown };
