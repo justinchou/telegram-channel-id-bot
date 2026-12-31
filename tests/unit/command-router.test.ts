@@ -5,7 +5,7 @@ import { TelegrafContext } from "../../src/types";
 jest.mock("../../src/utils/error-handler");
 jest.mock("../../src/commands/chatid");
 jest.mock("../../src/commands/info");
-jest.mock("../../src/commands/help");
+import logger from "../../src/utils/logger";
 
 describe("CommandRouter", () => {
   let router: CommandRouter;
@@ -16,6 +16,8 @@ describe("CommandRouter", () => {
 
     // Create mock context
     mockContext = {
+      botInfo: { id: 99, username: "mybotname" },
+      telegram: { getChatMember: jest.fn().mockResolvedValue({ status: "member" }) },
       chat: {
         id: 123456789,
         type: "group",
@@ -38,6 +40,7 @@ describe("CommandRouter", () => {
   });
 
   afterEach(() => {
+    router.stop();
     jest.clearAllMocks();
   });
 
@@ -283,7 +286,7 @@ describe("CommandRouter", () => {
   describe("Static Middleware Factories", () => {
     describe("createLoggingMiddleware", () => {
       it("should create logging middleware that logs command execution", async () => {
-        const consoleSpy = jest.spyOn(console, "log").mockImplementation();
+        const consoleSpy = jest.spyOn(logger, "debug").mockImplementation(() => {});
         const loggingMiddleware = CommandRouter.createLoggingMiddleware();
 
         const mockHandler = jest.fn().mockResolvedValue(undefined);
@@ -312,7 +315,7 @@ describe("CommandRouter", () => {
       });
 
       it("should log errors when command execution fails", async () => {
-        const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation();
+        const consoleErrorSpy = jest.spyOn(logger, "error").mockImplementation(() => {});
         const loggingMiddleware = CommandRouter.createLoggingMiddleware();
 
         const mockHandler = jest.fn().mockRejectedValue(new Error("Test error"));
@@ -326,7 +329,7 @@ describe("CommandRouter", () => {
 
         (mockContext.message as any).text = "/test";
 
-        await expect(router.routeCommand(mockContext)).rejects.toThrow();
+        await expect(router.routeCommand(mockContext)).resolves.not.toThrow();
 
         expect(consoleErrorSpy).toHaveBeenCalledWith(
           expect.stringContaining("Command failed: /test"),

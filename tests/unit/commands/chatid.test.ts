@@ -207,7 +207,7 @@ describe("ChatIdCommandHandler", () => {
   });
 
   describe("formatChatIdResponse", () => {
-    it("should format response correctly for different chat types", () => {
+    it("should format response correctly for different chat types", async () => {
       // This is testing the private method indirectly through handle()
       // We can verify the output contains the expected elements
 
@@ -218,7 +218,7 @@ describe("ChatIdCommandHandler", () => {
         { type: "channel", expectedText: "Channel" },
       ];
 
-      testCases.forEach(async ({ type, expectedText }) => {
+      for (const { type, expectedText } of testCases) {
         mockContext.chat!.type = type;
         mockChatInfoService.getChatId.mockResolvedValue("123456789");
 
@@ -227,7 +227,7 @@ describe("ChatIdCommandHandler", () => {
         expect(mockContext.reply).toHaveBeenCalledWith(expect.stringContaining(expectedText), {
           parse_mode: "Markdown",
         });
-      });
+      }
     });
   });
 });

@@ -1,4 +1,5 @@
 import { TelegrafContext, ErrorContext } from "../types";
+import logger from "../utils/logger";
 import { HelpService } from "../services/help-service";
 import { ErrorHandler } from "../utils/error-handler";
 
@@ -63,8 +64,7 @@ export class HelpCommandHandler {
         parse_mode: "Markdown",
       });
 
-      // Log successful start command for analytics
-      this.logStartCommand(ctx);
+      logger.info("Bot started by user", { chatId: ctx.chat?.id });
     } catch (error) {
       // Create error context for logging
       const errorContext: ErrorContext = {
@@ -94,7 +94,7 @@ export class HelpCommandHandler {
 
       // Add the specific unknown command if provided
       if (unknownCommand) {
-        unknownMessage = `❓ *未知命令: ${unknownCommand}*\n\n` + unknownMessage;
+        unknownMessage = `❓ 未知命令 \`${unknownCommand}\`\n\n` + unknownMessage;
       }
 
       // Send unknown command message to user
@@ -102,8 +102,7 @@ export class HelpCommandHandler {
         parse_mode: "Markdown",
       });
 
-      // Log unknown command for analytics and improvement
-      this.logUnknownCommand(ctx, unknownCommand);
+      logger.info("Unknown command", { chatId: ctx.chat?.id, command: unknownCommand });
     } catch (error) {
       // Create error context for logging
       const errorContext: ErrorContext = {
@@ -141,8 +140,7 @@ export class HelpCommandHandler {
         parse_mode: "Markdown",
       });
 
-      // Log bot addition for analytics
-      this.logBotAddedToGroup(ctx);
+      logger.info("Bot joined group", { chatId: ctx.chat?.id });
     } catch (error) {
       // Create error context for logging
       const errorContext: ErrorContext = {
@@ -166,7 +164,7 @@ export class HelpCommandHandler {
    * @returns Formatted welcome message for groups
    */
   private createGroupWelcomeMessage(ctx: TelegrafContext): string {
-    const chatTitle = (ctx.chat as any)?.title || "群组";
+    const chatTitle = ctx.chat?.title?.replace(/[[_*`]/g, "\\$&") || "群组";
 
     return `👋 *欢迎！我已加入 ${chatTitle}*
 
@@ -177,8 +175,7 @@ export class HelpCommandHandler {
 • /info - 获取群组的详细信息
 • /help - 查看所有可用命令
 
-💡 *提示: * Chat ID 是群组的唯一标识符，开发者可以使用它来配置 Bot 向群组发送消息。
-         * 如果是在 Group 或 Channel 中与我对话, 请使用 "/[命令] @[我]" 的形式哦!
+💡 群组中可以使用 /chatid@机器人用户名。
 
 如有任何问题，请使用 /help 命令查看详细说明。`;
   }
@@ -193,70 +190,4 @@ export class HelpCommandHandler {
     return true;
   }
 
-  /**
-   * Log start command usage for analytics
-   * @param ctx - Telegraf context object
-   */
-  private logStartCommand(ctx: TelegrafContext): void {
-    // In a production environment, you might want to log this to analytics
-    // For now, we'll use the error handler's logger
-    this.errorHandler.logError(
-      new Error("Start command used"), // Using Error for logging, not an actual error
-      {
-        command: "start",
-        chatId: ctx.chat?.id,
-        userId: ctx.from?.id,
-        metadata: {
-          chatType: ctx.chat?.type,
-          level: "info", // This is informational, not an error
-          timestamp: new Date().toISOString(),
-        },
-      }
-    );
-  }
-
-  /**
-   * Log unknown command for analytics and improvement
-   * @param ctx - Telegraf context object
-   * @param unknownCommand - The unknown command that was sent
-   */
-  private logUnknownCommand(ctx: TelegrafContext, unknownCommand?: string): void {
-    // Log unknown commands to help improve the bot
-    this.errorHandler.logError(
-      new Error("Unknown command used"), // Using Error for logging, not an actual error
-      {
-        command: "unknown",
-        chatId: ctx.chat?.id,
-        userId: ctx.from?.id,
-        metadata: {
-          chatType: ctx.chat?.type,
-          unknownCommand: unknownCommand,
-          level: "info", // This is informational, not an error
-          timestamp: new Date().toISOString(),
-        },
-      }
-    );
-  }
-
-  /**
-   * Log bot being added to group for analytics
-   * @param ctx - Telegraf context object
-   */
-  private logBotAddedToGroup(ctx: TelegrafContext): void {
-    // Log bot additions to track growth and usage
-    this.errorHandler.logError(
-      new Error("Bot added to group"), // Using Error for logging, not an actual error
-      {
-        command: "bot_added",
-        chatId: ctx.chat?.id,
-        userId: ctx.from?.id,
-        metadata: {
-          chatType: ctx.chat?.type,
-          chatTitle: (ctx.chat as any)?.title,
-          level: "info", // This is informational, not an error
-          timestamp: new Date().toISOString(),
-        },
-      }
-    );
-  }
 }

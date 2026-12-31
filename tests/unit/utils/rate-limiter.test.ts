@@ -95,29 +95,13 @@ describe("RateLimiter", () => {
     it("should use progressive penalties for repeat offenders", () => {
       const userId = 12345;
 
-      // First violation
-      for (let i = 0; i <= config.maxRequests; i++) {
-        rateLimiter.checkRateLimit(userId);
-      }
-
-      // Wait for rate limit to reset but penalty to remain
-      let currentTime = Date.now() + config.timeWindow + 1000;
-      jest.spyOn(Date, "now").mockReturnValue(currentTime);
-
-      // Second violation
-      for (let i = 0; i <= config.maxRequests; i++) {
-        rateLimiter.checkRateLimit(userId);
-      }
-
-      // The penalty should be longer now
-      currentTime = Date.now() + config.timeWindow + 1000;
-      jest.spyOn(Date, "now").mockReturnValue(currentTime);
-
-      const result = rateLimiter.checkRateLimit(userId);
-      expect(result.isLimited).toBe(true);
-      expect(result.reason).toBe("penalty");
-
-      jest.restoreAllMocks();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(1000);
+      for (let i = 0; i < config.maxRequests; i++) rateLimiter.checkRateLimit(userId);
+      expect(rateLimiter.checkRateLimit(userId).remainingTime).toBe(300);
+      clock.mockReturnValue(301001);
+      for (let i = 0; i < config.maxRequests; i++) rateLimiter.checkRateLimit(userId);
+      expect(rateLimiter.checkRateLimit(userId).remainingTime).toBe(600);
+      clock.mockRestore();
     });
 
     it("should handle chat-specific rate limits", () => {

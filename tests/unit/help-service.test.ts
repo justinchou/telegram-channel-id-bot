@@ -165,9 +165,9 @@ describe("HelpService", () => {
       const unknownMessage = helpService.getUnknownCommandMessage();
 
       // 验证消息都包含友好的表情符号
-      expect(helpMessage).toMatch(/[🤖📋💡❓]/);
-      expect(startMessage).toMatch(/[👋🎯🚀💼]/);
-      expect(unknownMessage).toMatch(/[❓💡]/);
+      expect(helpMessage).toMatch(/[🤖📋💡❓]/u);
+      expect(startMessage).toMatch(/[👋🎯🚀💼]/u);
+      expect(unknownMessage).toMatch(/[❓💡]/u);
     });
 
     it("should ensure messages are in Chinese", () => {
@@ -176,9 +176,9 @@ describe("HelpService", () => {
       const unknownMessage = helpService.getUnknownCommandMessage();
 
       // 验证消息包含中文字符
-      expect(helpMessage).toMatch(/[\u4e00-\u9fff]/);
-      expect(startMessage).toMatch(/[\u4e00-\u9fff]/);
-      expect(unknownMessage).toMatch(/[\u4e00-\u9fff]/);
+      expect(helpMessage).toMatch(/[\u4e00-\u9fff]/u);
+      expect(startMessage).toMatch(/[\u4e00-\u9fff]/u);
+      expect(unknownMessage).toMatch(/[\u4e00-\u9fff]/u);
     });
 
     it("should ensure all messages mention key commands", () => {

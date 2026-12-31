@@ -25,6 +25,7 @@ jest.mock("telegraf", () => {
   const mockBot = {
     telegram: {
       getMe: jest.fn(),
+      getChatMember: jest.fn().mockResolvedValue({ status: "member" }),
       getChatMembersCount: jest.fn(),
       getChat: jest.fn(),
     },
@@ -84,6 +85,7 @@ describe("End-to-End Command Processing Integration", () => {
   });
 
   afterEach(async () => {
+    router.stop();
     if (bot && bot.isActive()) {
       await bot.stop();
     }
@@ -92,6 +94,7 @@ describe("End-to-End Command Processing Integration", () => {
   describe("ChatID Command End-to-End", () => {
     it("should process /chatid command in private chat", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: 987654321,
           type: "private",
@@ -121,6 +124,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should process /chatid command in group chat", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -150,6 +154,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should process /chatid command in supergroup", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -1001234567890,
           type: "supergroup",
@@ -182,6 +187,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should handle /chatid with bot mention", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -212,6 +218,7 @@ describe("End-to-End Command Processing Integration", () => {
   describe("Info Command End-to-End", () => {
     it("should process /info command with complete chat information", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -1001234567890,
           type: "supergroup",
@@ -249,10 +256,12 @@ describe("End-to-End Command Processing Integration", () => {
     });
 
     it("should handle /info command with API errors gracefully", async () => {
+      mockTelegraf.telegram.getChat.mockRejectedValue(new Error("Forbidden"));
       // Mock API error for member count
       mockTelegraf.telegram.getChatMembersCount.mockRejectedValue(new Error("Forbidden"));
 
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -282,6 +291,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should process /info in private chat", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: 987654321,
           type: "private",
@@ -318,6 +328,7 @@ describe("End-to-End Command Processing Integration", () => {
   describe("Help Command End-to-End", () => {
     it("should process /help command with command list", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -348,6 +359,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should process /start command with welcome message", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: 987654321,
           type: "private",
@@ -376,6 +388,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should handle unknown commands gracefully", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -414,6 +427,7 @@ describe("End-to-End Command Processing Integration", () => {
       });
 
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -444,6 +458,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should ignore non-command messages", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -473,6 +488,7 @@ describe("End-to-End Command Processing Integration", () => {
 
     it("should handle commands with parameters", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -504,6 +520,7 @@ describe("End-to-End Command Processing Integration", () => {
   describe("Error Handling and Recovery", () => {
     it("should handle reply failures gracefully", async () => {
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -538,6 +555,7 @@ describe("End-to-End Command Processing Integration", () => {
       });
 
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -603,6 +621,7 @@ describe("End-to-End Command Processing Integration", () => {
       });
 
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -643,6 +662,7 @@ describe("End-to-End Command Processing Integration", () => {
       router.addMiddleware(errorMiddleware);
 
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",
@@ -675,6 +695,7 @@ describe("End-to-End Command Processing Integration", () => {
       router.addMiddleware(rateLimitMiddleware);
 
       const mockContext: TelegrafContext = {
+        telegram: mockTelegraf.telegram,
         chat: {
           id: -123456789,
           type: "group",

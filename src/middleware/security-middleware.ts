@@ -9,6 +9,7 @@ import logger from "../utils/logger";
 export interface SecurityMiddlewareConfig {
   /** Rate limiting configuration */
   rateLimiting?: RateLimitConfig;
+  rateLimitEnabled?: boolean;
   /** Whether to check bot permissions */
   checkBotPermissions?: boolean;
   /** Whether to validate chat types */
@@ -43,6 +44,7 @@ export class SecurityMiddleware {
 
   constructor(config: SecurityMiddlewareConfig = {}) {
     this.config = {
+      rateLimitEnabled: true,
       rateLimiting: {
         maxRequests: 10,
         timeWindow: 60000, // 1 minute
@@ -72,7 +74,7 @@ export class SecurityMiddleware {
     return async (ctx: TelegrafContext, next: () => Promise<void>) => {
       try {
         // 1. Rate limiting check
-        if (middlewareConfig.rateLimiting) {
+        if (middlewareConfig.rateLimitEnabled && middlewareConfig.rateLimiting) {
           const rateLimitResult = await this.checkRateLimit(ctx, middlewareConfig);
           if (rateLimitResult.blocked) {
             return; // Request was blocked and user was notified
@@ -97,7 +99,7 @@ export class SecurityMiddleware {
 
         // 4. Admin permission check (if required)
         if (middlewareConfig.requireAdmin) {
-          const adminResult = await this.checkAdminPermissions(ctx, middlewareConfig);
+          const adminResult = await this.checkAdminPermissions(ctx);
           if (!adminResult.isAdmin) {
             return; // Request was blocked and user was notified
           }
@@ -124,7 +126,7 @@ export class SecurityMiddleware {
    * @returns Rate limit check result
    */
   private async checkRateLimit(ctx: TelegrafContext, config: SecurityMiddlewareConfig): Promise<{ blocked: boolean }> {
-    const userId = ctx.from?.id;
+    const userId = ctx.from?.id ?? ctx.channelPost?.chat.id;
     const chatId = ctx.chat?.id;
 
     if (!userId) {
@@ -243,7 +245,8 @@ export class SecurityMiddleware {
       if (chatType === "group" || chatType === "supergroup") {
         message += "💡 请确保：\n" + "• Bot 是群组成员\n" + "• Bot 有发送消息的权限\n" + "• Bot 没有被限制";
       } else if (chatType === "channel") {
-        message += "💡 请确保：\n" + "• Bot 是频道管理员\n" + "• Bot 有发送消息的权限";
+        this.securityService.logSecurityEvent("insufficient_bot_permissions", ctx, { chatType });
+        return { hasPermission: false };
       } else {
         message += "💡 请检查 Bot 的权限设置。";
       }
@@ -276,10 +279,7 @@ export class SecurityMiddleware {
    * @param config - Middleware configuration
    * @returns Admin permission check result
    */
-  private async checkAdminPermissions(
-    ctx: TelegrafContext,
-    _config: SecurityMiddlewareConfig
-  ): Promise<{ isAdmin: boolean }> {
+  async checkAdminPermissions(ctx: TelegrafContext): Promise<{ isAdmin: boolean }> {
     const isAdmin = await this.securityService.checkUserAdminPermissions(ctx);
 
     if (!isAdmin) {
@@ -323,13 +323,13 @@ export class SecurityMiddleware {
    * @returns Command name or null
    */
   private extractCommand(ctx: TelegrafContext): string | null {
-    const message = (ctx.message as any)?.text;
+    const message = (ctx.channelPost ?? ctx.message)?.text;
     if (!message || !message.startsWith("/")) {
       return null;
     }
 
     const commandMatch = message.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?/);
-    return commandMatch ? commandMatch[1].toLowerCase() : null;
+    return commandMatch?.[1]?.toLowerCase() ?? null;
   }
 
   /**

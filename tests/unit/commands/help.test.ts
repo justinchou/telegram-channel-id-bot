@@ -1,8 +1,10 @@
 import { HelpCommandHandler } from "../../../src/commands/help";
 import { TelegrafContext } from "../../../src/types";
 import { HelpService } from "../../../src/services/help-service";
+import logger from "../../../src/utils/logger";
 import { ErrorHandler } from "../../../src/utils/error-handler";
 
+jest.mock("../../../src/utils/logger");
 // Mock the dependencies
 jest.mock("../../../src/services/help-service");
 jest.mock("../../../src/utils/error-handler");
@@ -125,14 +127,10 @@ describe("HelpCommandHandler", () => {
       await handler.handleStart(mockContext);
 
       // Assert
-      expect(mockErrorHandler.logError).toHaveBeenCalledWith(
-        expect.any(Error),
-        expect.objectContaining({
-          command: "start",
-          chatId: mockContext.chat?.id,
-          userId: mockContext.from?.id,
-        })
-      );
+      expect(logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        chatId: mockContext.chat?.id,
+      }));
+      expect(mockErrorHandler.logError).not.toHaveBeenCalled();
     });
 
     it("should handle error when start service throws", async () => {
@@ -200,17 +198,10 @@ describe("HelpCommandHandler", () => {
       await handler.handleUnknownCommand(mockContext, unknownCommand);
 
       // Assert
-      expect(mockErrorHandler.logError).toHaveBeenCalledWith(
-        expect.any(Error),
-        expect.objectContaining({
-          command: "unknown",
-          chatId: mockContext.chat?.id,
-          userId: mockContext.from?.id,
-          metadata: expect.objectContaining({
-            unknownCommand: unknownCommand,
-          }),
-        })
-      );
+      expect(logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        chatId: mockContext.chat?.id,
+      }));
+      expect(mockErrorHandler.logError).not.toHaveBeenCalled();
     });
 
     it("should handle error when unknown command service throws", async () => {
@@ -297,17 +288,10 @@ describe("HelpCommandHandler", () => {
       await handler.handleBotAddedToGroup(mockContext);
 
       // Assert
-      expect(mockErrorHandler.logError).toHaveBeenCalledWith(
-        expect.any(Error),
-        expect.objectContaining({
-          command: "bot_added",
-          chatId: mockContext.chat?.id,
-          userId: mockContext.from?.id,
-          metadata: expect.objectContaining({
-            chatTitle: "Test Group",
-          }),
-        })
-      );
+      expect(logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        chatId: mockContext.chat?.id,
+      }));
+      expect(mockErrorHandler.logError).not.toHaveBeenCalled();
     });
 
     it("should handle error when reply throws", async () => {

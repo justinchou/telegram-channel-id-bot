@@ -10,6 +10,8 @@ describe("CommandRouter Integration Tests", () => {
 
     // Create mock context
     mockContext = {
+      botInfo: { id: 99, username: "mybotname" },
+      telegram: { getChatMember: jest.fn().mockResolvedValue({ status: "member" }) },
       chat: {
         id: 123456789,
         type: "group",
@@ -32,6 +34,7 @@ describe("CommandRouter Integration Tests", () => {
   });
 
   afterEach(() => {
+    router.stop();
     jest.clearAllMocks();
   });
 
@@ -64,7 +67,7 @@ describe("CommandRouter Integration Tests", () => {
   it("should handle middleware execution", async () => {
     const executionOrder: string[] = [];
 
-    const middleware = async (ctx: TelegrafContext, next: () => Promise<void>) => {
+    const middleware = async (_ctx: TelegrafContext, next: () => Promise<void>) => {
       executionOrder.push("middleware");
       await next();
     };
@@ -84,6 +87,29 @@ describe("CommandRouter Integration Tests", () => {
     await router.routeCommand(mockContext);
 
     expect(executionOrder).toEqual(["middleware", "handler"]);
+  });
+
+  it.each(["member", "administrator"])("checks admin-only commands for %s", async status => {
+    const handler = jest.fn();
+    router.registerCommand({ command: "restricted", handler, requiresAdmin: true });
+    mockContext.message!.text = "/restricted";
+    mockContext.telegram!.getChatMember = jest.fn().mockResolvedValue({ status });
+    await router.routeCommand(mockContext);
+    expect(handler).toHaveBeenCalledTimes(status === "member" ? 0 : 1);
+    if (status === "member") expect(mockContext.reply).toHaveBeenCalledWith(expect.stringContaining("管理员"), expect.anything());
+  });
+
+  it.each([1, false] as const)("applies the configured per-minute limit (%s) to lookups", async limit => {
+    router.stop();
+    router = new CommandRouter(limit);
+    mockContext.chat!.type = "private";
+    mockContext.message!.text = "t.me/demochat";
+    const lookup = jest.fn().mockResolvedValue({ id: -100123, type: "channel" });
+    mockContext.telegram!.getChat = lookup;
+    await router.routeCommand(mockContext);
+    await router.routeCommand(mockContext);
+    expect(lookup).toHaveBeenCalledTimes(limit === 1 ? 1 : 2);
+    if (limit) expect(mockContext.reply).toHaveBeenLastCalledWith(expect.stringContaining("300 秒"), expect.anything());
   });
 
   it("should validate chat types", async () => {

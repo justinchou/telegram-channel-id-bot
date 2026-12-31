@@ -46,7 +46,7 @@ export class RateLimiter {
   private userLimits = new Map<number, RateLimitEntry>();
   private chatLimits = new Map<number, RateLimitEntry>();
   private globalConfig: RateLimitConfig;
-  private cleanupInterval: NodeJS.Timeout | null = null;
+  private cleanupInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(config: RateLimitConfig) {
     this.globalConfig = {
@@ -130,12 +130,9 @@ export class RateLimiter {
 
     // Check if user has exceeded rate limit
     if (userEntry && now < userEntry.resetTime && userEntry.count >= config.maxRequests) {
-      const remainingTime = Math.ceil((userEntry.resetTime - now) / 1000);
-
-      // Apply penalty if configured
-      if (config.penaltyTime) {
-        this.applyPenalty(userId, now, config);
-      }
+      if (config.penaltyTime) this.applyPenalty(userId, now, config);
+      const retryAt = Math.max(userEntry.resetTime, userEntry.penaltyExpires ?? 0);
+      const remainingTime = Math.ceil((retryAt - now) / 1000);
 
       logger.warn("User exceeded rate limit", {
         userId,
@@ -200,6 +197,7 @@ export class RateLimiter {
     if (!userEntry || now >= userEntry.resetTime) {
       // Reset or initialize user limit
       this.userLimits.set(userId, {
+        penaltyCount: userEntry?.penaltyCount ?? 0,
         count: 1,
         resetTime: now + config.timeWindow,
       });
@@ -274,7 +272,7 @@ export class RateLimiter {
     let penalizedUsers = 0;
     let activeUsers = 0;
 
-    for (const [_, entry] of this.userLimits) {
+    for (const entry of this.userLimits.values()) {
       if (entry.penaltyExpires && now < entry.penaltyExpires) {
         penalizedUsers++;
       }
@@ -317,6 +315,7 @@ export class RateLimiter {
     this.cleanupInterval = setInterval(() => {
       this.cleanup();
     }, 300000);
+    this.cleanupInterval.unref();
   }
 
   /**

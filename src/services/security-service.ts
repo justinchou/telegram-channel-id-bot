@@ -134,10 +134,11 @@ export class SecurityService {
       }
 
       // In channels, bot needs to be administrator
-      const hasPermission = chatMember.status === "administrator" || chatMember.status === "creator";
+      const hasPermission = chatMember.status === "creator" ||
+        (chatMember.status === "administrator" && chatMember.can_post_messages === true);
 
       if (!hasPermission) {
-        logger.warn("Bot needs administrator permissions in channel", {
+        logger.warn("Bot needs posting permissions in channel", {
           chatId: ctx.chat?.id,
           botStatus: chatMember.status,
         });
@@ -327,11 +328,11 @@ export class SecurityService {
    * @param ctx - Telegram context
    * @returns Bot info or null if error
    */
-  private async getBotInfo(ctx: TelegrafContext): Promise<any | null> {
+  private async getBotInfo(ctx: TelegrafContext) {
     try {
-      // Access bot info through context if available
-      if ((ctx as any).telegram?.getMe) {
-        return await (ctx as any).telegram.getMe();
+      if (ctx.botInfo) return ctx.botInfo;
+      if (ctx.telegram?.getMe) {
+        return await ctx.telegram.getMe();
       }
       return null;
     } catch (error) {
@@ -348,14 +349,14 @@ export class SecurityService {
    * @param userId - User ID to check
    * @returns Chat member info or null if error
    */
-  private async getBotChatMember(ctx: TelegrafContext, userId: number): Promise<any | null> {
+  private async getBotChatMember(ctx: TelegrafContext, userId: number) {
     try {
       const chatId = ctx.chat?.id;
-      if (!chatId || !(ctx as any).telegram?.getChatMember) {
+      if (!chatId || !ctx.telegram?.getChatMember) {
         return null;
       }
 
-      return await (ctx as any).telegram.getChatMember(chatId, userId);
+      return await ctx.telegram.getChatMember(chatId, userId);
     } catch (error) {
       // This is expected to fail in some cases (e.g., user not in chat)
       logger.debug("Could not get chat member info", {

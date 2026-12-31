@@ -1,4 +1,5 @@
 import { TelegrafContext, ErrorContext } from "../types";
+import logger from "../utils/logger";
 import { ErrorHandler } from "../utils/error-handler";
 import { SecurityMiddleware } from "../middleware/security-middleware";
 import { ChatIdCommandHandler } from "./chatid";
@@ -87,9 +88,12 @@ export class CommandRouter {
   private infoHandler: InfoCommandHandler;
   private helpHandler: HelpCommandHandler;
 
-  constructor() {
+  constructor(maxRequestsPerMinute: number | false = 10) {
     this.errorHandler = new ErrorHandler();
-    this.securityMiddleware = new SecurityMiddleware();
+    this.securityMiddleware = new SecurityMiddleware({
+      rateLimitEnabled: maxRequestsPerMinute !== false,
+      rateLimiting: { maxRequests: maxRequestsPerMinute || 10, timeWindow: 60000 },
+    });
     this.chatIdHandler = new ChatIdCommandHandler();
     this.infoHandler = new InfoCommandHandler();
     this.helpHandler = new HelpCommandHandler();
@@ -115,20 +119,10 @@ export class CommandRouter {
     const commandName = registration.command.toLowerCase().replace(/^\//, "");
 
     // Store the registration
-    this.commands.set(commandName, {
-      ...registration,
-      command: commandName,
-    });
-
-    // Register aliases if provided
-    if (registration.aliases) {
-      registration.aliases.forEach((alias) => {
-        const normalizedAlias = alias.toLowerCase().replace(/^\//, "");
-        this.commands.set(normalizedAlias, {
-          ...registration,
-          command: normalizedAlias,
-        });
-      });
+    const normalized = { ...registration, command: commandName };
+    this.commands.set(commandName, normalized);
+    for (const alias of registration.aliases ?? []) {
+      this.commands.set(alias.toLowerCase().replace(/^\//, ""), normalized);
     }
   }
 
@@ -158,8 +152,12 @@ export class CommandRouter {
       const registration = this.commands.get(command.toLowerCase());
 
       if (!registration) {
-        // Handle unknown command
-        await this.handleUnknownCommand(ctx, command);
+        // Never publish automated help for an unrelated channel post.
+        if (ctx.chat?.type === "channel") return;
+        await this.executeWithMiddleware(ctx, {
+          command,
+          handler: (context) => this.helpHandler.handleUnknownCommand(context, command),
+        });
         return;
       }
 
@@ -194,15 +192,7 @@ export class CommandRouter {
    */
   getRegisteredCommands(): CommandRegistration[] {
     // Return unique commands (excluding aliases)
-    const uniqueCommands = new Map<string, CommandRegistration>();
-
-    for (const [_, registration] of this.commands) {
-      if (!uniqueCommands.has(registration.command)) {
-        uniqueCommands.set(registration.command, registration);
-      }
-    }
-
-    return Array.from(uniqueCommands.values());
+    return [...new Set(this.commands.values())];
   }
 
   /**
@@ -224,7 +214,7 @@ export class CommandRouter {
       command: "chatid",
       handler: async (ctx: TelegrafContext) => await this.chatIdHandler.handle(ctx),
       description: "获取当前聊天的 Chat ID",
-      aliases: ["id", "chatid"],
+      aliases: ["id"],
       allowedChatTypes: ["private", "group", "supergroup", "channel"],
     });
 
@@ -260,15 +250,22 @@ export class CommandRouter {
    * @returns Command name without slash, or null if not a command
    */
   private extractCommand(ctx: TelegrafContext): string | null {
-    const message = (ctx.message as any)?.text;
-
-    if (!message || !message.startsWith("/")) {
-      return null;
+    const message = ctx.channelPost ?? ctx.message;
+    if (!message || message.is_automatic_forward) return null;
+    if (message.forward_origin || message.forward_from_chat) {
+      return ctx.chat?.type === "private" ? "chatid" : null;
+    }
+    const text = message.text;
+    if (!text || typeof text !== "string") return null;
+    if (ctx.chat?.type === "private" && /^(?:@\w+$|(?:https?:\/\/)?t\.me\/\S+$)/i.test(text.trim())) {
+      return "chatid";
     }
 
-    // Extract command (handle bot username mentions like /command@botname)
-    const commandMatch = message.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?/);
-    return commandMatch ? commandMatch[1].toLowerCase() : null;
+    const match = text.match(/^\/(\w{1,32})(?:@(\w+))?(?=\s|$)/);
+    if (!match?.[1]) return null;
+    const recipient = match[2]?.toLowerCase();
+    if (recipient && ctx.botInfo?.username && recipient !== ctx.botInfo.username.toLowerCase()) return null;
+    return match[1].toLowerCase();
   }
 
   /**
@@ -283,12 +280,6 @@ export class CommandRouter {
       if (!registration.allowedChatTypes.includes(ctx.chat.type)) {
         return false;
       }
-    }
-
-    // Check admin requirements (placeholder for future implementation)
-    if (registration.requiresAdmin) {
-      // TODO: Implement admin check logic
-      // For now, assume all users can use admin commands
     }
 
     return true;
@@ -309,21 +300,12 @@ export class CommandRouter {
           await middleware(ctx, next);
         }
       } else {
-        // Execute the actual command handler
+        if (registration.requiresAdmin && !(await this.securityMiddleware.checkAdminPermissions(ctx)).isAdmin) return;
         await registration.handler(ctx);
       }
     };
 
     await next();
-  }
-
-  /**
-   * Handle unknown commands
-   * @param ctx - Telegraf context object
-   * @param command - The unknown command
-   */
-  private async handleUnknownCommand(ctx: TelegrafContext, command: string): Promise<void> {
-    await this.helpHandler.handleUnknownCommand(ctx, command);
   }
 
   /**
@@ -360,15 +342,14 @@ export class CommandRouter {
   static createLoggingMiddleware(): CommandMiddleware {
     return async (ctx: TelegrafContext, next: () => Promise<void>) => {
       const startTime = Date.now();
-      const command = (ctx.message as any)?.text?.split(" ")[0];
+      const command = (ctx.channelPost ?? ctx.message)?.text?.match(/^\/\w{1,32}/)?.[0] ?? "/chatid";
 
       try {
         await next();
 
         // Log successful command execution
         const duration = Date.now() - startTime;
-        // eslint-disable-next-line no-console
-        console.log(`Command executed: ${command} in ${duration}ms`, {
+        logger.debug(`Command executed: ${command} in ${duration}ms`, {
           chatId: ctx.chat?.id,
           chatType: ctx.chat?.type,
           userId: ctx.from?.id,
@@ -377,8 +358,7 @@ export class CommandRouter {
       } catch (error) {
         // Log command execution error
         const duration = Date.now() - startTime;
-        // eslint-disable-next-line no-console
-        console.error(`Command failed: ${command} after ${duration}ms`, {
+        logger.error(`Command failed: ${command} after ${duration}ms`, {
           chatId: ctx.chat?.id,
           chatType: ctx.chat?.type,
           userId: ctx.from?.id,
@@ -455,22 +435,7 @@ export class CommandRouter {
    * Add default security middleware to the router
    */
   private addDefaultSecurityMiddleware(): void {
-    // Add basic security middleware with default configuration
-    this.addMiddleware(
-      this.securityMiddleware.createMiddleware({
-        rateLimiting: {
-          maxRequests: 10,
-          timeWindow: 60000, // 1 minute
-          penaltyTime: 300000, // 5 minutes
-          useProgressivePenalty: true,
-        },
-        checkBotPermissions: true,
-        validateChatTypes: true,
-        allowedChatTypes: ["private", "group", "supergroup", "channel"],
-        requireAdmin: false,
-        logSecurityEvents: true,
-      })
-    );
+    this.addMiddleware(this.securityMiddleware.createMiddleware());
   }
 
   /**

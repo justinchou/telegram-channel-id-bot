@@ -29,6 +29,25 @@ export class ChatIdCommandHandler {
         throw new Error("Chat information not available");
       }
 
+      if (ctx.chat.type === "private" && ctx.message) {
+        const { forward_origin: origin, forward_from_chat: legacy, text } = ctx.message;
+        if (origin || legacy) {
+          const source = origin ? (origin.type === "channel" ? origin.chat : undefined) : legacy;
+          if (source?.type !== "channel" || !Number.isSafeInteger(source.id)) {
+            await ctx.reply("这条转发消息没有可用的来源频道信息。请转发保留来源的频道帖子，或发送公开频道链接。");
+            return;
+          }
+          await ctx.reply(`📢 来源频道 Chat ID: \`${source.id}\``, { parse_mode: "Markdown" });
+          return;
+        }
+
+        const target = text?.replace(/^\/(?:chatid|id)(?:@\w+)?(?:\s+|$)/i, "").trim();
+        if (target) {
+          await this.lookupPublicChat(ctx, target);
+          return;
+        }
+      }
+
       // Get chat ID using the service
       const chatId = await this.chatInfoService.getChatId(ctx);
 
@@ -56,6 +75,24 @@ export class ChatIdCommandHandler {
     }
   }
 
+  private async lookupPublicChat(ctx: TelegrafContext, target: string): Promise<void> {
+    // Never fetch a user-supplied URL. Only send a public username to Telegram.
+    const username = target.match(/^@([a-z][a-z0-9_]{0,31})$/i)?.[1]
+      ?? target.match(/^(?:https?:\/\/)?t\.me\/(?:s\/)?([a-z][a-z0-9_]{0,31})(?:\/\d+){0,2}\/?(?:\?\S*)?$/i)?.[1];
+    if (!username || /^(c|s|joinchat|share|addlist|proxy|login)$/i.test(username)) {
+      await ctx.reply("请发送公开频道或超级群的 @用户名 或 t.me 公开链接。私密邀请链接无法用于查询。");
+      return;
+    }
+
+    const chat = await ctx.telegram?.getChat?.("@" + username).catch(() => undefined);
+    if (!chat || !Number.isSafeInteger(chat.id) || (chat.type !== "channel" && chat.type !== "supergroup")) {
+      await ctx.reply("无法获取该公开频道或超级群的 ID，请检查用户名或稍后重试。");
+      return;
+    }
+    const label = chat.type === "channel" ? "公开频道" : "公开超级群";
+    await ctx.reply(`${label} Chat ID: \`${chat.id}\``, { parse_mode: "Markdown" });
+  }
+
   /**
    * Format the chat ID response based on chat type
    * @param chatId - The chat ID to display
@@ -73,28 +110,28 @@ export class ChatIdCommandHandler {
     const emoji = typeEmojis[chatType] || "💬";
 
     let response = `${emoji} *Chat ID Information*\n\n`;
-    response += `🆔 **Chat ID:** \`${chatId}\`\n`;
+    response += `🆔 *Chat ID:* \`${chatId}\`\n`;
 
     // Add chat type specific information
     switch (chatType) {
       case "private":
-        response += `📱 **Type:** Private Chat\n\n`;
+        response += `📱 *Type:* Private Chat\n\n`;
         response += `💡 这是您与 Bot 的私聊 ID。`;
         break;
       case "group":
-        response += `👥 **Type:** Group Chat\n\n`;
-        response += `💡 这是当前群组的 Chat ID。您可以使用此 ID 向群组发送消息。`;
+        response += `👥 *Type:* Group Chat\n\n`;
+        response += `💡 这是当前群组的 Chat ID。`;
         break;
       case "supergroup":
-        response += `👥 **Type:** Supergroup\n\n`;
-        response += `💡 这是当前超级群组的 Chat ID。您可以使用此 ID 向群组发送消息。`;
+        response += `👥 *Type:* Supergroup\n\n`;
+        response += `💡 这是当前超级群组的 Chat ID。`;
         break;
       case "channel":
-        response += `📢 **Type:** Channel\n\n`;
-        response += `💡 这是当前频道的 Chat ID。您可以使用此 ID 向频道发送消息。`;
+        response += `📢 *Type:* Channel\n\n`;
+        response += `💡 这是当前频道的 Chat ID。`;
         break;
       default:
-        response += `💬 **Type:** ${chatType}\n\n`;
+        response += `💬 *Type:* ${chatType}\n\n`;
         response += `💡 这是当前聊天的 Chat ID。`;
     }
 

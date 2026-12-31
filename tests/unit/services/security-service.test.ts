@@ -100,10 +100,17 @@ describe("SecurityService", () => {
       mockContext.chat!.type = "channel";
       (mockContext as any).telegram.getChatMember.mockResolvedValue({
         status: "administrator",
+        can_post_messages: true,
       });
 
       const result = await securityService.checkBotPermissions(mockContext as TelegrafContext);
       expect(result).toBe(true);
+    });
+
+    it("requires permission to post even for a channel admin", async () => {
+      mockContext.chat!.type = "channel";
+      (mockContext as any).telegram.getChatMember.mockResolvedValue({ status: "administrator", can_post_messages: false });
+      expect(await securityService.checkBotPermissions(mockContext as TelegrafContext)).toBe(false);
     });
 
     it("should return false for non-admin bot in channels", async () => {
