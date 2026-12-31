@@ -1,6 +1,3 @@
-// import { Context as TelegrafContext } from "telegraf";
-
-// Temporary type definition for Context to avoid telegraf dependency issues
 export interface TelegrafContext {
   chat?:
     | {
@@ -8,14 +5,29 @@ export interface TelegrafContext {
         type: string;
         title?: string;
         username?: string;
+        description?: string;
+        members_count?: number;
       }
     | undefined;
+  botInfo?: { id: number; username?: string };
+  telegram?: {
+    getChat?: (id: string | number) => Promise<{
+      id?: number;
+      type?: string;
+      title?: string;
+      username?: string;
+      description?: string;
+    }>;
+    getChatMembersCount?: (id: number) => Promise<number>;
+    getMe?: () => Promise<{ id: number }>;
+    getChatMember?: (id: number, userId: number) => Promise<{ status: string; can_post_messages?: boolean }>;
+  };
   from?: {
     id: number;
     is_bot: boolean;
     first_name: string;
     username?: string;
-  };
+  } | undefined;
   message?:
     | {
         message_id: number;
@@ -25,18 +37,22 @@ export interface TelegrafContext {
           type: string;
         };
         text?: string;
+        forward_origin?: { type: string; chat?: { id: number; type: string } };
+        forward_from_chat?: { id: number; type: string };
+        is_automatic_forward?: boolean;
         new_chat_members?: any[];
       }
     | undefined;
+  channelPost?: TelegrafContext["message"];
   reply: (text: string, extra?: any) => Promise<any>;
   myChatMember?: {
     new_chat_member: { status: string };
     old_chat_member: { status: string };
-  };
+  } | undefined;
   inlineQuery?: {
     id: string;
     query: string;
-  };
+  } | undefined;
   answerInlineQuery?: (results: any[]) => Promise<any>;
   updateType?: string;
 }
@@ -70,6 +86,8 @@ export interface BotConfig {
   logLevel: string;
   /** Optional webhook URL for webhook mode */
   webhookUrl?: string;
+  webhookSecret?: string;
+  maxRequestsPerMinute?: number | false;
   /** Port number for the application */
   port: number;
 }
@@ -197,14 +215,4 @@ export interface RateLimitViolation {
   remainingTime: number;
   /** Whether penalty was applied */
   penaltyApplied: boolean;
-}
-
-/**
- * NodeJS .ProcessEnv interface for environment variables
- * Extends the standard NodeJS.ProcessEnv with custom NODE_ENV property
- */
-declare namespace NodeJS {
-  interface ProcessEnv {
-    readonly NODE_ENV: string;
-  }
 }

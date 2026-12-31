@@ -20,7 +20,8 @@ export class ChatInfoService {
   }
 
   /**
-   * Get comprehensive chat information from the Telegram context
+   * Fetch optional details and member count independently, retaining the current
+   * chat's identity even if Telegram refuses either request.
    * @param ctx - Telegraf context object
    * @returns Promise resolving to ChatInfo object with detailed information
    * @throws Error if chat information is not available
@@ -30,35 +31,25 @@ export class ChatInfoService {
       throw new Error("Chat information not available in context");
     }
 
-    const chat = ctx.chat as any; // Type assertion for accessing additional properties
+    const chat = ctx.chat;
+    const chatType =
+      chat.type === "private" || chat.type === "supergroup" || chat.type === "channel" ? chat.type : "group";
+    const [details, count] = await Promise.allSettled([
+      ctx.telegram?.getChat?.(chat.id),
+      chatType === "private" ? undefined : ctx.telegram?.getChatMembersCount?.(chat.id),
+    ]);
+    const source = details.status === "fulfilled" && details.value ? details.value : chat;
+    const memberCount = (count.status === "fulfilled" ? count.value : undefined) ?? chat.members_count;
 
-    // Determine chat type and normalize it
-    let chatType: ChatInfo["chatType"];
-    switch (chat.type) {
-      case "private":
-        chatType = "private";
-        break;
-      case "group":
-        chatType = "group";
-        break;
-      case "supergroup":
-        chatType = "supergroup";
-        break;
-      case "channel":
-        chatType = "channel";
-        break;
-      default:
-        chatType = "group"; // Default fallback
+    // Only expose the public fields used by /info. Full chat data may contain
+    // an invite link, a pinned message or private profile information.
+    const chatInfo: ChatInfo = { chatId: chat.id, chatType };
+    if (source.username) chatInfo.username = source.username;
+    if (chatType !== "private") {
+      if (source.title) chatInfo.title = source.title;
+      if (source.description) chatInfo.description = source.description;
+      if (memberCount !== undefined) chatInfo.memberCount = memberCount;
     }
-
-    const chatInfo: ChatInfo = {
-      chatId: chat.id,
-      chatType: chatType,
-      title: chat.title,
-      username: chat.username,
-      memberCount: chat.members_count,
-      description: chat.description,
-    };
 
     return chatInfo;
   }

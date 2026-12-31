@@ -66,6 +66,53 @@ describe("ChatInfoService", () => {
       });
     });
 
+    it("fetches private chat usernames without exposing profile details or querying membership", async () => {
+      const telegram = {
+        getChat: jest.fn().mockResolvedValue({
+          username: "private_user",
+          bio: "My private bio",
+          first_name: "First",
+          description: "Unexpected private description",
+        }),
+        getChatMembersCount: jest.fn(),
+      };
+      const result = await chatInfoService.getChatInfo({
+        chat: { id: 123, type: "private" },
+        telegram,
+        reply: jest.fn(),
+      });
+
+      expect(telegram.getChat).toHaveBeenCalledWith(123);
+      expect(telegram.getChatMembersCount).not.toHaveBeenCalled();
+      expect(result).toStrictEqual({ chatId: 123, chatType: "private", username: "private_user" });
+    });
+
+    it("keeps context details alongside a live count when the chat lookup fails", async () => {
+      const result = await chatInfoService.getChatInfo({
+        chat: { id: -123, type: "group", title: "Group", members_count: 8 },
+        telegram: {
+          getChat: jest.fn().mockRejectedValue(new Error("Forbidden")),
+          getChatMembersCount: jest.fn().mockResolvedValue(10),
+        },
+        reply: jest.fn(),
+      });
+
+      expect(result).toStrictEqual({ chatId: -123, chatType: "group", title: "Group", memberCount: 10 });
+    });
+
+    it("keeps fresh channel details when the member lookup fails", async () => {
+      const result = await chatInfoService.getChatInfo({
+        chat: { id: -100123, type: "channel", title: "Old" },
+        telegram: {
+          getChat: jest.fn().mockResolvedValue({ title: "New", description: "Latest", invite_link: "private" }),
+          getChatMembersCount: jest.fn().mockRejectedValue(new Error("Forbidden")),
+        },
+        reply: jest.fn(),
+      });
+
+      expect(result).toStrictEqual({ chatId: -100123, chatType: "channel", title: "New", description: "Latest" });
+    });
+
     it("should return complete chat info for a group with all properties", async () => {
       const mockContext: TelegrafContext = {
         chat: {
@@ -75,7 +122,7 @@ describe("ChatInfoService", () => {
           username: "testsupergroup",
           members_count: 150,
           description: "A test supergroup for unit testing",
-        } as any,
+        },
         reply: jest.fn(),
       };
 
@@ -97,7 +144,7 @@ describe("ChatInfoService", () => {
           id: -123456789,
           type: "group",
           title: "Test Group",
-        } as any,
+        },
         reply: jest.fn(),
       };
 
@@ -114,7 +161,7 @@ describe("ChatInfoService", () => {
           type: "channel",
           title: "Test Channel",
           username: "testchannel",
-        } as any,
+        },
         reply: jest.fn(),
       };
 
@@ -130,7 +177,7 @@ describe("ChatInfoService", () => {
         chat: {
           id: 123456789,
           type: "unknown_type",
-        } as any,
+        },
         reply: jest.fn(),
       };
 

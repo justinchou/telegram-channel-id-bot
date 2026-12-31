@@ -107,6 +107,7 @@ describe("InfoCommandHandler", () => {
         chatType: "channel",
         title: "Test Channel",
         username: "testchannel",
+        memberCount: 345,
         description: "A test channel",
       };
       mockContext.chat!.type = "channel";
@@ -118,6 +119,7 @@ describe("InfoCommandHandler", () => {
       // Assert
       expect(mockContext.reply).toHaveBeenCalledWith(expect.stringContaining("频道"), { parse_mode: "Markdown" });
       expect(mockContext.reply).toHaveBeenCalledWith(expect.stringContaining("广播频道"), { parse_mode: "Markdown" });
+      expect(mockContext.reply).toHaveBeenCalledWith(expect.stringContaining("订阅人数:* 345"), { parse_mode: "Markdown" });
     });
 
     it("should handle error when chat information is not available", async () => {
@@ -177,23 +179,25 @@ describe("InfoCommandHandler", () => {
       );
     });
 
-    it("should show permission warning when permissions are insufficient", async () => {
-      // Arrange
-      const mockChatInfo: ChatInfo = {
+    it("should escape Markdown in Telegram-provided text and keep the ID copyable", async () => {
+      mockChatInfoService.getChatInfo.mockResolvedValue({
         chatId: 123456789,
         chatType: "group",
-        title: "Test Group",
-      };
-      mockChatInfoService.getChatInfo.mockResolvedValue(mockChatInfo);
+        title: "My *Group* [link](tg://user?id=1)",
+        username: "my_group",
+        description: "Code `tick` and _emphasis_",
+      });
 
-      // Mock checkPermissions to return false (this would require making it public or testing indirectly)
-      // For now, we'll test the successful case and assume permission checking works
-
-      // Act
       await handler.handle(mockContext);
 
-      // Assert
-      expect(mockChatInfoService.getChatInfo).toHaveBeenCalled();
+      expect(mockContext.reply).toHaveBeenCalledTimes(1);
+      const [text, options] = mockContext.reply.mock.calls[0]!;
+      expect(options).toEqual({ parse_mode: "Markdown" });
+      expect(text).toContain("`123456789`");
+      expect(text).toContain("My \\*Group\\* \\[link](tg://user?id=1)");
+      expect(text).toContain("@my\\_group");
+      expect(text).toContain("Code \\`tick\\` and \\_emphasis\\_");
+      expect(text).not.toContain("**");
     });
   });
 
@@ -246,7 +250,7 @@ describe("InfoCommandHandler", () => {
       await handler.handle(mockContext);
 
       // Assert
-      const callArgs = mockContext.reply.mock.calls[0];
+      const callArgs = mockContext.reply.mock.calls[0]!;
       const responseText = callArgs[0];
 
       expect(responseText).toContain("Complete Test Group");
@@ -268,7 +272,7 @@ describe("InfoCommandHandler", () => {
       await handler.handle(mockContext);
 
       // Assert
-      const callArgs = mockContext.reply.mock.calls[0];
+      const callArgs = mockContext.reply.mock.calls[0]!;
       const responseText = callArgs[0];
 
       expect(responseText).toContain("123456789");
@@ -306,7 +310,7 @@ describe("InfoCommandHandler", () => {
 
         await handler.handle(mockContext);
 
-        const callArgs = mockContext.reply.mock.calls[mockContext.reply.mock.calls.length - 1];
+        const callArgs = mockContext.reply.mock.calls[mockContext.reply.mock.calls.length - 1]!;
         const responseText = callArgs[0];
 
         expect(responseText).toContain(testCase.expectedTip);
