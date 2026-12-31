@@ -22,7 +22,7 @@
 
 ## 通过 Docker Compose 运行
 
-镜像使用 Node.js 22、TypeScript、Telegraf 和 npm 锁文件。以下命令在项目根目录执行。先准备 `.env`，再填写从 [BotFather](https://t.me/BotFather) 获取的 `TELEGRAM_BOT_TOKEN`。同一个令牌只运行一个接收更新的实例。
+镜像使用 Node.js 22、TypeScript、Telegraf 和 npm 锁文件。以下命令在项目根目录执行。先准备本机 `.env`，再用编辑器将 [@BotFather](https://t.me/BotFather) 提供的令牌填入 `TELEGRAM_BOT_TOKEN`。不要在命令行、截图或 Git 提交中暴露令牌。
 
 macOS Bash
 
@@ -35,6 +35,49 @@ Windows PowerShell
 ```powershell
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 ```
+
+### 用 Telegram 实测
+
+**只用闲置的测试机器人。** 没有测试机器人时，在 [@BotFather](https://t.me/BotFather) 发送 `/newbot`，依次输入显示名称和以 `bot` 结尾的唯一用户名。将返回的令牌填入本机 `.env` 的 `TELEGRAM_BOT_TOKEN`，记下机器人用户名，稍后用它打开私聊。
+
+同一令牌只运行一个接收更新的实例。启动长轮询会清除该机器人已有的 Webhook。按示例将 `WEBHOOK_URL` 留空即可使用长轮询。若有 `.env.development`，先确认它没有覆盖测试令牌或启用 Webhook。
+
+在第一个终端启动一次性开发容器。若 Docker 连接 Telegram 时频繁超时，可在 `.env` 中启用示例里的 `NODE_OPTIONS=--network-family-autoselection-attempt-timeout=3000`，再重新创建测试容器。
+
+macOS Bash
+
+```bash
+docker compose -f docker-compose.yml --profile dev run --rm --build --service-ports telegram-bot-dev
+```
+
+Windows PowerShell
+
+```powershell
+docker compose -f docker-compose.yml --profile dev run --rm --build --service-ports telegram-bot-dev
+```
+
+看到 `Telegram bot is ready` 后，保持容器运行，另开一个终端检查健康状态。
+
+macOS Bash
+
+```bash
+curl -fsS http://127.0.0.1:8789/health
+```
+
+Windows PowerShell
+
+```powershell
+Invoke-RestMethod -Uri 'http://127.0.0.1:8789/health'
+```
+
+健康检查返回 `status` 为 `ok` 后，在 Telegram 逐条验证。
+
+1. 私聊发送 `/start`、`/help`，应分别收到欢迎信息和命令列表。再发 `/chatid`、`/info`，两次显示的私聊 ID 应一致。
+2. 私聊分别发送 `@telegram` 和 `https://t.me/telegram`，再从 Telegram News 频道转发一条保留来源的帖子。三次应返回同一个频道 ID。实测值为 `-1001005640892`，注意保留负号。
+3. 将机器人加入自己的测试群并允许发言。在群里发送 `/chatid`，应收到群 ID，群成员可见。
+4. 将机器人设为自己测试频道的管理员并授予发布消息权限。在频道发布纯文本 `/chatid`，机器人会公开发布频道 ID，所有订阅者可见。
+
+测试结束后，在第一个终端按 `Ctrl+C` 退出，Compose 会自动移除本次容器。
 
 ### 生产服务
 
