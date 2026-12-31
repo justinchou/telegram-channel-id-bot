@@ -1,407 +1,115 @@
 # Telegram Chat ID Bot
 
-A lightweight Telegram bot designed to help you quickly get chat ID information from groups, channels, and private chats. This bot is particularly useful for developers who need to obtain chat IDs for other Telegram bot projects.
+用 Telegram 机器人查询私聊、群组、超级群组和频道的数字 ID。配置消息推送时，复制完整 ID，保留开头的负号。负责推送的机器人还需要在目标聊天中具备发送权限。
 
-## Features
+## 在 Telegram 中查询
 
-- 🆔 Get chat ID with `/chatid` command
-- 📊 Get detailed chat information with `/info` command
-- 🆘 Built-in help system with `/help` and `/start` commands
-- 🔒 Secure error handling and logging
-- 🌐 Support for groups, supergroups, channels, and private chats
-- 📝 Comprehensive logging with Winston
-- 🧪 Full test coverage with Jest
-- 🐳 Docker support for easy deployment
+| 场景 | 操作 | 返回结果 |
+| --- | --- | --- |
+| 私聊 | 向机器人发送 `/chatid` 或 `/id` | 你和机器人的私聊 ID |
+| 群组、超级群组 | 把机器人加入群组，在群里发送 `/chatid` | 当前群组 ID |
+| 频道 | 将机器人设为有发布消息权限的管理员，在频道发布纯文本 `/chatid` | 机器人在频道内公开回复频道 ID |
+| 转发频道帖子 | 私聊中转发保留频道来源的帖子，支持文字和媒体 | 原频道 ID |
+| 公开频道或超级群组 | 私聊发送 `@username`、`https://t.me/username/123` 或 `/chatid @username` | Telegram 能查询到的目标 ID |
+| 聊天详情 | 在目标聊天发送 `/info` | ID、类型及可获取的标题、用户名、简介、成员数或订阅人数 |
+| 帮助 | 发送 `/start`、`/help` 或 `/h` | 欢迎信息或命令列表 |
 
-## Quick Start
+群里有多个机器人时，可用 `/chatid@机器人用户名` 指定接收者。机器人加入群组时会发送使用说明。频道内只响应已注册的命令。希望私下查询频道 ID 时，优先使用转发或公开链接。
 
-### Prerequisites
+- 公开链接查询只向 Telegram 提交用户名。私密邀请链接、内部消息链接和隐藏来源的转发无法用于查 ID。
+- `/info` 分别请求聊天资料和人数。单项请求失败时仍会显示可用字段。私聊仅展示 ID、类型和可用的用户名。
+- 机器人没有发言权限时可能无法在原聊天中提示。请检查群组发言权限或频道的[发布消息权限](https://core.telegram.org/bots/api#chatmemberadministrator)。
 
-- Node.js 18+ (LTS recommended)
-- Yarn package manager
-- A Telegram Bot Token (get one from [@BotFather](https://t.me/botfather))
+## 通过 Docker Compose 运行
 
-### Installation
+镜像使用 Node.js 22、TypeScript、Telegraf 和 npm 锁文件。以下命令在项目根目录执行。先准备 `.env`，再填写从 [BotFather](https://t.me/BotFather) 获取的 `TELEGRAM_BOT_TOKEN`。同一个令牌只运行一个接收更新的实例。
 
-1. Clone the repository:
-
-```bash
-git clone <repository-url>
-cd telegram-channel-id-bot
-```
-
-2. Install dependencies:
+macOS Bash
 
 ```bash
-yarn install
+test -f .env || cp .env.example .env
 ```
 
-3. Set up environment variables:
+Windows PowerShell
+
+```powershell
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
+```
+
+### 生产服务
+
+macOS Bash
 
 ```bash
-cp .env.example .env
-# Edit .env with your bot token
+docker compose -f docker-compose.yml up -d --build telegram-bot
+docker compose -f docker-compose.yml ps telegram-bot
+docker compose -f docker-compose.yml logs --tail=50 telegram-bot
 ```
 
-4. Build and start the bot:
+Windows PowerShell
+
+```powershell
+docker compose -f docker-compose.yml up -d --build telegram-bot
+docker compose -f docker-compose.yml ps telegram-bot
+docker compose -f docker-compose.yml logs --tail=50 telegram-bot
+```
+
+默认使用长轮询。服务在本机的健康检查地址为 [http://127.0.0.1:8788/health](http://127.0.0.1:8788/health)。启动期间返回 503，机器人启动后返回 200。健康检查反映本地进程状态，无法证明 Telegram 已经投递消息。
+
+### 开发服务
+
+开发容器挂载本项目的 `src` 和 `tests`，使用 Node.js 直接加载 TypeScript 源码。修改依赖时需重新构建镜像。默认健康检查端口为 8789。
+
+macOS Bash
 
 ```bash
-yarn build
-yarn start
+docker compose -f docker-compose.yml --profile dev up -d --build telegram-bot-dev
+docker compose -f docker-compose.yml --profile dev logs --tail=50 telegram-bot-dev
 ```
 
-For development:
+Windows PowerShell
+
+```powershell
+docker compose -f docker-compose.yml --profile dev up -d --build telegram-bot-dev
+docker compose -f docker-compose.yml --profile dev logs --tail=50 telegram-bot-dev
+```
+
+### 配置
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | 必填，运行时注入 |
+| `PORT` | 容器内 HTTP 端口，默认 3000 |
+| `BOT_HOST_PORT`、`BOT_DEV_HOST_PORT` | 本机生产、开发服务映射端口，默认 8788 和 8789，绑定 127.0.0.1 |
+| `LOG_LEVEL` | 默认 `info`，另支持 `error`、`warn`、`http`、`debug` |
+| `RATE_LIMIT_ENABLED`、`MAX_REQUESTS_PER_MINUTE` | 默认启用，每用户每分钟 10 次。无发送者的频道帖子按频道计数，首次超限后暂停 5 分钟 |
+| `WEBHOOK_URL`、`WEBHOOK_SECRET` | 同时设置 HTTPS 回调地址和独立密钥即可启用 Webhook |
+| `ENABLE_WEBHOOK` | 可选。设为 `false` 强制长轮询，设为 `true` 时必须提供回调地址和密钥 |
+
+应用优先使用进程环境变量，再读取对应的 `.env.<NODE_ENV>`，最后用 `.env` 补充缺失值。Compose 在运行时注入 `.env` 及对应的 `.env.production` 或 `.env.development`，同名配置以后者为准。建议将端口统一放在 `.env`，以便 Compose 解析端口映射。镜像不包含环境文件。
+
+### Webhook 与日志
+
+Webhook 需要可被 Telegram 访问的 HTTPS 地址，例如 `https://bot.example.com/incoming`。通过反向代理将同路径的 POST 请求转到应用，保留 `X-Telegram-Bot-Api-Secret-Token` 请求头。密钥由 1 到 256 个英文字母、数字、下划线或短横线组成。缺少或填错密钥返回 403。回调路径不能使用 `/health`。端口和回调参数见 [Telegram setWebhook 文档](https://core.telegram.org/bots/api#setwebhook)。
+
+生产服务同时输出控制台日志和 Winston 文件日志。`/app/logs/app.log` 与 `/app/logs/error.log` 保存在 `bot-logs` 数据卷，每个文件达到 5 MiB 后轮转，各保留最多 5 份。日志中可能包含用户 ID、聊天 ID 和用户名，分享前请检查。
+
+## 构建与测试
+
+以下检查使用一次性开发容器，模拟 Telegram 网络请求。无需真实令牌。Jest 对语句、分支、函数及行覆盖率分别设置了 80% 的最低门槛。
+
+macOS Bash
 
 ```bash
-yarn dev
+docker compose -f docker-compose.yml --profile dev build telegram-bot-dev
+docker compose -f docker-compose.yml --profile dev run --rm -T --no-deps -e NODE_ENV=test telegram-bot-dev sh -c 'npm run typecheck && npm run lint && npm run build:clean && npm run test:ci -- --maxWorkers=2'
 ```
 
-## Configuration
+Windows PowerShell
 
-### Environment Variables
-
-Create a `.env` file based on `.env.example`:
-
-```bash
-# Required
-TELEGRAM_BOT_TOKEN=your_bot_token_here
-
-# Optional
-NODE_ENV=development
-LOG_LEVEL=info
-PORT=3000
-WEBHOOK_URL=https://your-domain.com/webhook
+```powershell
+docker compose -f docker-compose.yml --profile dev build telegram-bot-dev
+docker compose -f docker-compose.yml --profile dev run --rm -T --no-deps -e NODE_ENV=test telegram-bot-dev sh -c 'npm run typecheck && npm run lint && npm run build:clean && npm run test:ci -- --maxWorkers=2'
 ```
 
-### Environment Files
-
-- `.env.development` - Development configuration
-- `.env.production` - Production configuration
-- `.env.test` - Test configuration
-
-## Usage
-
-### Bot Commands
-
-- `/start` - Welcome message and basic instructions
-- `/help` - List of available commands and usage guide
-- `/chatid` - Get the current chat ID
-- `/info` - Get detailed information about the current chat
-
-### Adding to Groups
-
-1. Add the bot to your Telegram group
-2. Send `/chatid` to get the group's chat ID
-3. Send `/info` for detailed group information
-
-## Development
-
-### Available Scripts
-
-```bash
-# Development
-yarn dev                 # Start in development mode
-yarn dev:watch          # Start with file watching
-yarn build:watch        # Build with file watching
-
-# Building
-yarn build              # Build for production
-yarn build:clean        # Clean build (removes dist folder first)
-
-# Testing
-yarn test               # Run all tests
-yarn test:watch         # Run tests in watch mode
-yarn test:coverage      # Run tests with coverage report
-yarn test:unit          # Run unit tests only
-yarn test:integration   # Run integration tests only
-yarn test:ci            # Run tests in CI mode
-
-# Code Quality
-yarn lint               # Lint code
-yarn lint:fix           # Fix linting issues
-yarn typecheck          # Type checking without emitting
-
-# Utilities
-yarn clean              # Clean build artifacts
-```
-
-### Project Structure
-
-```
-telegram-channel-id-bot/
-├── src/
-│   ├── bot/                 # Bot handler and main logic
-│   ├── commands/            # Command handlers
-│   ├── services/            # Business logic services
-│   ├── utils/               # Utility functions
-│   ├── types/               # TypeScript type definitions
-│   └── index.ts             # Application entry point
-├── tests/
-│   ├── unit/                # Unit tests
-│   ├── integration/         # Integration tests
-│   └── setup.ts             # Test setup configuration
-├── dist/                    # Compiled JavaScript (generated)
-├── coverage/                # Test coverage reports (generated)
-├── logs/                    # Application logs (generated)
-└── docs/                    # Additional documentation
-```
-
-### Testing
-
-The project uses Jest for testing with TypeScript support:
-
-```bash
-# Run all tests
-yarn test
-
-# Run with coverage
-yarn test:coverage
-
-# Run specific test file
-yarn test ChatInfoService
-
-# Run tests in watch mode
-yarn test:watch
-```
-
-### Code Quality
-
-- **TypeScript**: Full type safety and modern JavaScript features
-- **ESLint**: Code linting with TypeScript support
-- **Jest**: Comprehensive testing framework
-- **Winston**: Professional logging
-- **Prettier**: Code formatting (configured via ESLint)
-
-## Deployment
-
-### PM2 Deployment (Recommended)
-
-PM2 is a production process manager for Node.js applications with built-in load balancer, monitoring, and auto-restart capabilities.
-
-#### Quick Setup
-
-```bash
-# Install and setup PM2
-./scripts/pm2-setup.sh
-
-# Configure your bot token in environment files
-# Edit .env.production, .env.development, .env.staging
-
-# Start production bot
-yarn pm2:start
-
-# Check status
-yarn pm2:status
-```
-
-#### PM2 Commands
-
-```bash
-# Management
-yarn pm2:start              # Start production bot
-yarn pm2:start:dev          # Start development bot
-yarn pm2:stop               # Stop production bot
-yarn pm2:restart            # Restart production bot
-yarn pm2:status             # Show status
-
-# Deployment
-yarn pm2:deploy             # Deploy to production
-yarn pm2:deploy:staging     # Deploy to staging
-yarn pm2:health             # Health check
-
-# Monitoring
-yarn pm2:logs               # View logs
-yarn pm2:monitor            # Open monitoring interface
-```
-
-For detailed PM2 usage, see [PM2 Guide](docs/PM2_GUIDE.md).
-
-### Local Deployment
-
-```bash
-# Production build
-yarn build
-
-# Start in production mode
-yarn start:prod
-```
-
-### Docker Deployment
-
-#### Using Docker Compose (Recommended)
-
-```bash
-# Production deployment
-docker-compose up -d
-
-# Development deployment
-docker-compose --profile dev up -d
-```
-
-#### Using Docker directly
-
-```bash
-# Build image
-docker build -t telegram-channel-id-bot .
-
-# Run container
-docker run -d \
-  --name telegram-channel-id-bot \
-  --env-file .env.production \
-  -p 3000:3000 \
-  telegram-channel-id-bot
-```
-
-### Cloud Deployment
-
-The bot can be deployed to various cloud platforms:
-
-- **Heroku**: Use the included `Procfile`
-- **Railway**: Direct deployment from Git
-- **DigitalOcean App Platform**: Container deployment
-- **AWS ECS/Fargate**: Container deployment
-- **Google Cloud Run**: Serverless container deployment
-
-### Environment-Specific Deployment
-
-```bash
-# Development
-NODE_ENV=development yarn start
-
-# Production
-NODE_ENV=production yarn start:prod
-```
-
-## Monitoring and Logging
-
-### Logging
-
-The bot uses Winston for structured logging:
-
-- **Development**: Console output with colors
-- **Production**: File-based logging with rotation
-- **Test**: Minimal error-only logging
-
-Log files are stored in the `logs/` directory:
-
-- `app.log` - General application logs
-- `error.log` - Error logs only
-
-### Health Checks
-
-The bot includes health check endpoints for monitoring:
-
-```bash
-# Docker health check
-docker ps  # Check container health status
-```
-
-## API Reference
-
-### Bot Commands
-
-| Command   | Description            | Usage     |
-| --------- | ---------------------- | --------- |
-| `/start`  | Welcome message        | `/start`  |
-| `/help`   | Show help information  | `/help`   |
-| `/chatid` | Get current chat ID    | `/chatid` |
-| `/info`   | Get detailed chat info | `/info`   |
-
-### Response Format
-
-#### Chat ID Response
-
-```
-Chat ID: -1001234567890
-```
-
-#### Chat Info Response
-
-```
-📊 Chat Information:
-🆔 Chat ID: -1001234567890
-📝 Title: My Awesome Group
-👥 Type: supergroup
-👤 Members: 42
-📄 Description: A great group for discussions
-```
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Bot Token Invalid**
-
-   - Verify your bot token in the `.env` file
-   - Ensure the token is from [@BotFather](https://t.me/botfather)
-
-2. **Permission Errors**
-
-   - Make sure the bot has necessary permissions in the group
-   - Check if the bot is an admin (if required)
-
-3. **Network Issues**
-
-   - Check internet connectivity
-   - Verify firewall settings for outbound HTTPS traffic
-
-4. **Build Errors**
-   - Run `yarn clean` and `yarn install`
-   - Check Node.js version compatibility
-
-### Debug Mode
-
-Enable debug logging:
-
-```bash
-LOG_LEVEL=debug yarn dev
-```
-
-### Getting Help
-
-- Check the [Issues](../../issues) page for known problems
-- Review logs in the `logs/` directory
-- Use `yarn test` to verify functionality
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/amazing-feature`
-3. Make your changes and add tests
-4. Run tests: `yarn test`
-5. Run linting: `yarn lint:fix`
-6. Commit your changes: `git commit -m 'Add amazing feature'`
-7. Push to the branch: `git push origin feature/amazing-feature`
-8. Open a Pull Request
-
-### Development Guidelines
-
-- Write tests for new features
-- Follow TypeScript best practices
-- Use conventional commit messages
-- Maintain test coverage above 90%
-- Update documentation for new features
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- [Telegraf](https://telegraf.js.org/) - Modern Telegram Bot API framework
-- [Winston](https://github.com/winstonjs/winston) - Logging library
-- [Jest](https://jestjs.io/) - Testing framework
-- [TypeScript](https://www.typescriptlang.org/) - Type-safe JavaScript
-
-## Support
-
-If you find this project helpful, please consider:
-
-- ⭐ Starring the repository
-- 🐛 Reporting bugs
-- 💡 Suggesting new features
-- 🤝 Contributing to the code
-
----
-
-Made with ❤️ for the Telegram Bot development community.
+可用 `npm run test:unit` 和 `npm run test:integration` 分别运行两组测试。其他进程管理方式见 [PM2 指南](docs/PM2_GUIDE.md)。
